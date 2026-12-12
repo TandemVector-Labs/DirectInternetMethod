@@ -33,6 +33,15 @@ with TemporaryDirectory(prefix=".dim-r247-mock-",dir=R) as td:
  mod.CONF=conf;mod.STATE_DIR=state_dir;mod.STATE_FILE=state_dir/"session.json"
  mod.SELECTOR=P
  mod.require_root=lambda:None
+ # This is an isolated lifecycle simulation: its synthetic home under the
+ # temporary test root is deliberately not the OS account's real home.
+ # The production account/ancestry gate is independently tested in
+ # selective_dns_isolated_runtime.py; do not weaken that source guard.
+ def admit_synthetic_home(home,uid):
+  if home!=str(user_home) or uid!=os.getuid():
+   raise RuntimeError("MOCK_HOME_IDENTITY_MISMATCH")
+  return user_home,"dim-fixture-user"
+ mod.admitted_user_home=admit_synthetic_home
  mod.valid_optin=lambda h,uid:True
  mod.split_tailscale_ready=lambda:True
  mod.tailscale_dns_fingerprint=lambda:"a"*64
