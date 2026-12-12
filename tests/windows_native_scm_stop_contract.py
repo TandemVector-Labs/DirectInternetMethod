@@ -46,6 +46,31 @@ def audit(source:str):
  if d:
   check("main_service_exists_guard","if ServiceExists() then" in d)
   check("main_uses_native_wait","DIMStopServiceAndWait(ServiceName);" in d and "RunSc('stop" not in d)
+ versionguard=segment(source,"function DIMBlockUnsafeInstallerVersion(): String;","function PrepareToInstall(var NeedsRestart: Boolean): String;")
+ preinstall=segment(source,"function PrepareToInstall(var NeedsRestart: Boolean): String;","procedure CompletePendingDirectUpdate();")
+ check("downgrade_guard_exists_once", versionguard is not None)
+ if versionguard:
+  required=(
+   "StrToVersion('{#MyAppVersion}.0', CandidateVersion)",
+   "GetPackedVersion(ServiceFile, ExistingVersion)",
+   "ComparePackedVersion(ExistingVersion, CandidateVersion) > 0",
+   "ServiceExists()",
+   "RegKeyExists(HKLM, Key)",
+   "RegQueryStringValue(HKLM, Key, 'DisplayVersion', DisplayVersion)",
+   "StrToVersion(DisplayVersion, ExistingVersion)",
+   "StrToVersion(DisplayVersion + '.0', ExistingVersion)",
+   "Newer Direct Internet Method privileged service is already installed",
+   "A newer registered Direct Internet Method version is installed",
+  )
+  check("downgrade_guard_checks_files_and_registry",all(x in versionguard for x in required))
+  check("downgrade_guard_guards_both_comparisons",versionguard.count("ComparePackedVersion(ExistingVersion, CandidateVersion) > 0")==2)
+ if preinstall:
+  marker="Result := DIMBlockUnsafeInstallerVersion();"
+  abort="if Result <> '' then"
+  stop="StopCtrldServiceIfOwned();"
+  check("downgrade_guard_before_any_service_stop",
+   all(x in preinstall for x in (marker,abort,stop,"StopServiceIfPresent();")) and
+   preinstall.index(marker)<preinstall.index(abort)<preinstall.index(stop)<preinstall.index("StopServiceIfPresent();"))
  check("preinstall_guard_preserved","function PrepareToInstall(var NeedsRestart: Boolean): String;" in source and "StopCtrldServiceIfOwned();" in source and "StopServiceIfPresent();" in source)
  check("uninstall_guard_preserved","function InitializeUninstall(): Boolean;" in source and "Direct Method is active" in source and "StopCtrldServiceIfOwned();" in source)
  return problems
@@ -70,6 +95,15 @@ def run():
   "remove_bounded_loop":source.replace("for Attempt := 1 to 120 do","for Attempt := 1 to 999999 do",1),
   "detach_ctrld_stop":source.replace("DIMStopServiceAndWait(CtrldServiceName);","RunSc('stop \"' + CtrldServiceName + '\"', ResultCode);",1),
   "detach_main_stop":source.replace("DIMStopServiceAndWait(ServiceName);","RunSc('stop \"' + ServiceName + '\"', ResultCode);",1),
+  "downgrade_allow_newer":source.replace("ComparePackedVersion(ExistingVersion, CandidateVersion) > 0",
+                                      "ComparePackedVersion(ExistingVersion, CandidateVersion) < 0",1),
+  "downgrade_ignore_registered_version":source.replace("RegKeyExists(HKLM, Key)","RegKeyExists(HKCU, Key)",1),
+  "downgrade_skip_pinned_service_file":source.replace("GetPackedVersion(ServiceFile, ExistingVersion)",
+                                      "GetPackedVersion('other.exe', ExistingVersion)",1),
+  "downgrade_missing_early_abort":source.replace("Result := DIMBlockUnsafeInstallerVersion();",
+                                      "Result := '';",1),
+  "downgrade_stop_before_check":source.replace("Result := DIMBlockUnsafeInstallerVersion();",
+                                      "StopCtrldServiceIfOwned();\n  Result := DIMBlockUnsafeInstallerVersion();",1),
  }
  negative={}
  for label,bad in fixtures.items():

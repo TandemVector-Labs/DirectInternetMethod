@@ -253,6 +253,12 @@ jobs:
             if($errors){$bad += $errors}
           }
           if($bad.Count){$bad | Format-List | Out-String | Write-Error}
+      - name: Compile real Inno Setup 6 Pascal code on disposable hosted Windows only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          pwsh -NoLogo -NoProfile -File tests/windows_inno_source_compile.ps1
+          if($LASTEXITCODE -ne 0){throw 'HOSTED_INNO6_PASCAL_SOURCE_COMPILE_FAILED'}
       - name: Build service
         run: dotnet build windows/service/DirectInternetMethod.Service.csproj -c Release --nologo
       - name: Verify OS-pinned service curl against PATH decoy on disposable Windows runner
