@@ -1,0 +1,75 @@
+using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+// Isolation guard: never run on the owner's physical Windows machine.
+if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+    Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+    Environment.GetEnvironmentVariable("RUNNER_OS") != "Windows" ||
+    string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RUNNER_TEMP")) ||
+    string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GITHUB_SHA")) ||
+    (Environment.GetEnvironmentVariable("COMPUTERNAME") ?? "")
+        .Contains("EMAD-PC", StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("ONLY_GITHUB_HOSTED_WINDOWS_CUSTODY_TEST");
+
+var assembly = Assembly.Load("DirectInternetMethod.Service");
+var program = assembly.GetType("DirectInternetMethod.Service.Program", throwOnError: true)!;
+var check = program.GetMethod("AssertNoUntrustedAclRights",
+    BindingFlags.Static | BindingFlags.NonPublic)
+    ?? throw new InvalidOperationException("CUSTODY_ADMISSION_MISSING");
+var root = Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,
+    "DIM_CUSTODY_" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+try
+{
+    // The runner's writable temporary tree must never be accepted as a
+    // privileged executable directory. Uses no service, UAC or owner state.
+    bool refused = false;
+    try
+    {
+        check.Invoke(null, new object?[] {root,
+            FileSystemRights.Write | FileSystemRights.Delete |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership});
+    }
+    catch (TargetInvocationException e) when (
+        e.InnerException is CryptographicException)
+    {
+        refused = true;
+    }
+    if (!refused)
+        throw new InvalidOperationException("WRITABLE_TEMP_WAS_ADMITTED_AS_PRIVILEGED");
+    var file = Path.Combine(root, "disposable-verified-stage.bin");
+    var bytes = new byte[] {0x44, 0x49, 0x4D, 0x2D, 0x51, 0x41};
+    File.WriteAllBytes(file, bytes);
+    using (var pin = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+    {
+        var actual = Convert.ToHexString(SHA256.HashData(pin));
+        var expected = Convert.ToHexString(SHA256.HashData(bytes));
+        if (actual != expected)
+            throw new InvalidOperationException("PINNED_STAGE_HASH_MISMATCH");
+        bool writeRefused = false;
+        try
+        {
+            using var overwrite = new FileStream(
+                file, FileMode.Open, FileAccess.Write, FileShare.None);
+        }
+        catch (IOException) {writeRefused = true;}
+        if (!writeRefused)
+            throw new InvalidOperationException("PINNED_STAGE_WRITABLE_DURING_ADMISSION");
+    }
+    Console.WriteLine(JsonSerializer.Serialize(new
+    {
+        State = "PASS_DISPOSABLE_WINDOWS_CUSTODY_NEGATIVE",
+        Host = "github-hosted-only",
+        WritableTempDenied = true,
+        PinnedFileRejectsOverwrite = true,
+        ServiceStarted = false,
+        InstallerExecuted = false,
+        OwnerHostModified = false
+    }));
+}
+finally
+{
+    Directory.Delete(root, recursive: true);
+}

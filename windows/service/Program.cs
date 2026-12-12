@@ -4,6 +4,8 @@ using System.Reflection;
 using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 
@@ -257,6 +259,49 @@ internal static class Program
         return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
+    // Source-adapted from GOD13emad/DirectInternetMethod PR #62, exact HEAD
+    // 85bbb89ac9881e65d31755209da8e97395cd0114.
+    // Read-only ACL admission. Do not change existing owner policy or repair ACLs.
+    static void AssertNoUntrustedAclRights(string directory, FileSystemRights forbiddenRights)
+    {
+        var info = new DirectoryInfo(directory);
+        if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new CryptographicException("Updater staging directory is missing or redirected.");
+
+        var acl = info.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        var owner = acl.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier
+            ?? throw new CryptographicException("Updater staging directory owner is unavailable.");
+        if (!owner.IsWellKnown(WellKnownSidType.LocalSystemSid) &&
+            !owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid))
+            throw new CryptographicException("Updater staging directory owner is untrusted.");
+        foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            // Inherit-only ACEs do not apply to this directory itself.
+            if (rule.AccessControlType != AccessControlType.Allow ||
+                (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0)
+                continue;
+            var sid = (SecurityIdentifier)rule.IdentityReference;
+            if (sid.IsWellKnown(WellKnownSidType.LocalSystemSid) ||
+                sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid))
+                continue;
+            if ((rule.FileSystemRights & forbiddenRights) != 0)
+                throw new CryptographicException("Updater staging directory allows untrusted mutation.");
+        }
+    }
+
+    static void VerifyUpdaterStagingCustody()
+    {
+        // If a nonprivileged user can replace the parent directory, the service
+        // must stop before writing or executing any staged EXE.
+        AssertNoUntrustedAclRights(RuntimeDir,
+            FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+        AssertNoUntrustedAclRights(UpdatesDir,
+            FileSystemRights.Write | FileSystemRights.Delete |
+            FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+    }
+
     static async Task DownloadWithSystemCurlAsync(string url, string destination, CancellationToken ct)
     {
         var curl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "curl.exe");
@@ -326,6 +371,7 @@ internal static class Program
             }
 
             Directory.CreateDirectory(UpdatesDir);
+            VerifyUpdaterStagingCustody();
             var sumsText = await UpdateHttp.GetStringAsync(package.ChecksumsUrl, timeout.Token);
             var expected = ParseExpectedSha256(sumsText, package.InstallerName);
             if (!expected.Equals(package.ApiSha256, StringComparison.OrdinalIgnoreCase))
@@ -345,6 +391,17 @@ internal static class Program
                 throw new CryptographicException("Downloaded installer failed SHA-256 verification.");
             }
             File.Move(partPath, finalPath); // Never overwrite a pending/foreign installer.
+
+            // Prevent a distinct process from rewriting/deleting the verified stage
+            // during executable launch. A disallowed junction is never followed.
+            if ((File.GetAttributes(finalPath) & FileAttributes.ReparsePoint) != 0 ||
+                (File.GetAttributes(UpdatesDir) & FileAttributes.ReparsePoint) != 0)
+                throw new CryptographicException("Owned installer stage or directory is a reparse point.");
+            using var pinnedInstaller = new FileStream(
+                finalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var pinnedSha = Convert.ToHexString(SHA256.HashData(pinnedInstaller));
+            if (!pinnedSha.Equals(actual, StringComparison.OrdinalIgnoreCase))
+                throw new CryptographicException("Owned installer staging bytes changed before launch.");
 
             var installDir = GetRegisteredInstallDirectory();
 
