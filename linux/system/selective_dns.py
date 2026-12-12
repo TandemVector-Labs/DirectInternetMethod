@@ -154,17 +154,17 @@ def expected_active(base):
             "domains":list(base["domains"]),"defaultRoute":base["defaultRoute"]}
 
 def admitted_user_home(home,uid):
-    # Reject /home/../ escapes and symlinked ancestors before reading consent
-    # or allowing this privileged action to touch system DNS.
-    need(type(home) is str,"INVALID_USER_HOME")
-    h=pathlib.Path(home)
-    need(h.is_absolute() and str(h).startswith("/home/") and
-         ".." not in h.parts and h.is_dir() and not h.is_symlink() and
-         h.resolve(strict=True)==h,"INVALID_USER_HOME")
-    need(h.stat().st_uid==uid,"HOME_UID_MISMATCH")
+    # Compare caller data with the OS account record BEFORE any filesystem
+    # access. User-controlled home strings must never select privileged paths.
+    need(type(home) is str and home.startswith("/home/") and
+         ".." not in pathlib.PurePosixPath(home).parts,"INVALID_USER_HOME")
     import pwd
     account=pwd.getpwuid(uid)
-    need(str(h)==account.pw_dir,"HOME_ACCOUNT_MISMATCH")
+    need(home==account.pw_dir,"HOME_ACCOUNT_MISMATCH")
+    h=pathlib.Path(account.pw_dir)
+    need(h.is_absolute() and h.is_dir() and not h.is_symlink() and
+         h.resolve(strict=True)==h,"INVALID_USER_HOME")
+    need(h.stat().st_uid==uid,"HOME_UID_MISMATCH")
     return h,account.pw_name
 
 def valid_optin(home: pathlib.Path,uid:int):
