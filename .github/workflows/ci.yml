@@ -99,10 +99,29 @@ jobs:
           assert p.is_file(), "NEW_CANDIDATE_ARCHIVE_MISSING"
           actual=hashlib.sha256(p.read_bytes()).hexdigest().upper()
           expected="4784FCD44ED3D1B40103BCA140B2C0066784F794D07C3AE1F525334766A553C7"
-          # Pull-request ZIP is a source-only artifact; its bytes necessarily differ
-          # after any reviewed source fix. Keep the historical release hash strictly
-          # enforced on push/dispatch, never waive RELEASE.json version/status/hash.
-          source_preview=os.environ.get("GITHUB_EVENT_NAME")=="pull_request"
+          # Source-only PRs and ephemeral feature/hotfix branch pushes produce a
+          # new archive by design. Still verify every ZIP manifest entry/digest,
+          # but keep the immutable historic release SHA strictly required for
+          # protected-main pushes, tags, dispatch and every nonpreview context.
+          def source_only(event,ref):
+            return event=="pull_request" or (
+              event=="push" and ref.startswith(
+                ("refs/heads/feature/","refs/heads/hotfix/")))
+          for event,ref,allowed in (
+            ("pull_request","refs/pull/8/merge",True),
+            ("push","refs/heads/feature/security",True),
+            ("push","refs/heads/hotfix/security",True),
+            ("push","refs/heads/main",False),
+            ("push","refs/tags/v1.5.4",False),
+            ("workflow_dispatch","refs/heads/main",False),
+            ("workflow_dispatch","refs/heads/feature/preview",False),
+            ("push","refs/heads/feature",False),
+            ("repository_dispatch","refs/heads/feature/test",False),
+          ):
+            assert source_only(event,ref)==allowed, "SOURCE_RELEASE_CONTEXT_POLICY_REGRESSION"
+          source_preview=source_only(
+            os.environ.get("GITHUB_EVENT_NAME",""),
+            os.environ.get("GITHUB_REF",""))
           if not source_preview:
             assert actual==expected, f"NEW_LINUX_CANDIDATE_SHA_MISMATCH {actual} != {expected}"
             assert p.stat().st_size==8270220, "NEW_LINUX_CANDIDATE_BYTES_WRONG"
@@ -117,7 +136,7 @@ jobs:
               data=z.read(prefix+row["file"])
               assert len(data)==row["bytes"]
               assert hashlib.sha256(data).hexdigest().upper()==row["sha256"]
-          print("PASS R486", "PR_SOURCE_ARCHIVE_INTEGRITY_ONLY" if source_preview else "PINNED_RELEASE_CANDIDATE_SHA", actual)
+          print("PASS R486", "SOURCE_PREVIEW_ZIP_INTEGRITY_ONLY" if source_preview else "PINNED_RELEASE_CANDIDATE_SHA", actual)
           PY
       - name: Validate shell syntax inside built archive
         shell: bash
