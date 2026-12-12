@@ -253,7 +253,7 @@ jobs:
             if($errors){$bad += $errors}
           }
           if($bad.Count){$bad | Format-List | Out-String | Write-Error}
-      - name: Compile real Inno Setup 6 Pascal code on disposable hosted Windows only
+      - name: Compile and execute Inno 6 negative preinstall guards on disposable hosted Windows
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
