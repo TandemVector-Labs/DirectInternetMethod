@@ -178,6 +178,12 @@ jobs:
         run: dotnet build windows/service/DirectInternetMethod.Service.csproj -c Release --nologo
       - name: Build GUI
         run: dotnet build windows/gui/DirectInternetMethod.csproj -c Release --nologo
+      - name: Verify bounded GUI curl probe with native Windows security fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet run --project tests/probe_process_security/ProbeProcessSecurity.csproj --configuration Release
+          if($LASTEXITCODE -ne 0){throw 'WINDOWS_GUI_PROBE_OWNED_CURL_REGRESSION'}
       - name: Restore pinned PowerShell runtime
         shell: pwsh
         run: pwsh.exe -NoProfile -ExecutionPolicy Bypass -File tests/prepare_powershell_runtime.ps1
