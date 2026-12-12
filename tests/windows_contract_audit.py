@@ -290,7 +290,17 @@ check("draft_release_negative_fixtures_present",
         "Deny 'published'","Deny 'tag'","Deny 'commit'","Deny 'duplicate'",
         "Deny 'digest'","Deny 'origin'","PASS 10/10")))
 
-check("windows_ci_external_audits_fail_fast", ci_workflow.count("if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }") >= 7)
+# Check the actual grouped pwsh step. A global count of exit guards can
+# mask a missing immediate guard after an earlier native Python command.
+audit_section=ci_workflow.partition("      - name: Full Windows and Router Gateway contract audits\n")[2].partition(
+    "      - name: Verify raw Linux proof negative fixtures for v1.5.3 tag\n")[0]
+audit_lines=audit_section.splitlines()
+audited_calls=[i for i,line in enumerate(audit_lines) if line.strip().startswith("python tests/")]
+check("windows_ci_external_audits_fail_fast",
+    bool(audit_section) and len(audited_calls)>=11 and
+    all(i+1<len(audit_lines) and
+        audit_lines[i+1].strip()=="if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }"
+        for i in audited_calls))
 
 files={(x["scope"],x["file"]) for x in manifest["files"]}
 check("manifest_version", manifest.get("version")=="1.5.4")
