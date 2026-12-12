@@ -93,13 +93,17 @@ PrivilegesRequired=admin
       $code=$process.ExitCode
     }
     finally {$process.Dispose()}
-    if($code -ne 7){throw "INNO_NEGATIVE_PREINSTALL_EXPECTED_EXIT7:$Case:ACTUAL=$code"}
+    if($code -ne 7){
+      $diagnostic=if([IO.File]::Exists($log)){[IO.File]::ReadAllText($log)}else{"LOG_FILE_NOT_CREATED"}
+      $diagnostic=$diagnostic.Substring([Math]::Max(0,$diagnostic.Length-2500))
+      throw ("INNO_EXPECTED_EXIT7 CASE={0} ACTUAL={1} LOGTAIL={2}" -f $Case,$code,$diagnostic)
+    }
     if(-not [IO.File]::Exists($log)){throw "INNO_NEGATIVE_PREINSTALL_LOG_MISSING:$Case"}
     $body=[IO.File]::ReadAllText($log)
     if(-not $body.Contains($ExpectedText)){
-      throw "INNO_NEGATIVE_PREINSTALL_WRONG_CAUSE:$Case:LOGTAIL=$($body.Substring([Math]::Max(0,$body.Length-2500)))"
+      throw ("INNO_WRONG_REFUSAL_CAUSE CASE={0} LOGTAIL={1}" -f $Case,$body.Substring([Math]::Max(0,$body.Length-2500)))
     }
-    Write-Output "PASS_INNO6_NATIVE_PREINSTALL_REFUSAL:$Case:EXIT7"
+    Write-Output ("PASS_INNO6_NATIVE_PREINSTALL_REFUSAL CASE={0} EXIT=7" -f $Case)
   }
 
   $createdRoot=$false
