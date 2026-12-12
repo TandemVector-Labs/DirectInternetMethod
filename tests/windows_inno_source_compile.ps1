@@ -80,7 +80,7 @@ PrivilegesRequired=admin
     $psi=[Diagnostics.ProcessStartInfo]::new($artifact)
     $psi.UseShellExecute=$false
     $psi.CreateNoWindow=$true
-    foreach($arg in @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/LOG="'+$log+'"'))){
+    foreach($arg in @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/LOG='+$log))){
       [void]$psi.ArgumentList.Add($arg)
     }
     $process=[Diagnostics.Process]::Start($psi)
