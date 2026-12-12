@@ -153,6 +153,20 @@ def expected_active(base):
     return {"dns":[f"{LOOPBACK}:{PORT}"],
             "domains":list(base["domains"]),"defaultRoute":base["defaultRoute"]}
 
+def admitted_user_home(home,uid):
+    # Reject /home/../ escapes and symlinked ancestors before reading consent
+    # or allowing this privileged action to touch system DNS.
+    need(type(home) is str,"INVALID_USER_HOME")
+    h=pathlib.Path(home)
+    need(h.is_absolute() and str(h).startswith("/home/") and
+         ".." not in h.parts and h.is_dir() and not h.is_symlink() and
+         h.resolve(strict=True)==h,"INVALID_USER_HOME")
+    need(h.stat().st_uid==uid,"HOME_UID_MISMATCH")
+    import pwd
+    account=pwd.getpwuid(uid)
+    need(str(h)==account.pw_dir,"HOME_ACCOUNT_MISMATCH")
+    return h,account.pw_name
+
 def valid_optin(home: pathlib.Path,uid:int):
     opt=home/".local/share/DirectInternetMethod/selective-dns-optin.txt"
     need(opt.is_file() and not opt.is_symlink(),"SELECTIVE_DNS_OPT_IN_MISSING")
@@ -274,10 +288,7 @@ def activate(uid:int,iface:str,home:str):
     require_root()
     need(type(uid)==int and 0<uid<2147483647,"INVALID_UID")
     need(IFACE_RE.fullmatch(iface),"INVALID_PHYSICAL_IFACE")
-    h=pathlib.Path(home)
-    need(h.is_dir() and not h.is_symlink() and str(h).startswith("/home/"),
-         "INVALID_USER_HOME")
-    need(h.stat().st_uid==uid,"HOME_UID_MISMATCH")
+    h,name=admitted_user_home(home,uid)
     valid_optin(h,uid)
     split_tailscale_ready()
     tsdns=tailscale_dns_fingerprint()
@@ -316,8 +327,7 @@ def activate(uid:int,iface:str,home:str):
              "/usr/bin/python3",str(SELECTOR),"backstop",timeout=15)
         need(status_timer(state["backstopTimer"])=="active",
              "BACKSTOP_TIMER_NOT_ARMED")
-        import pwd
-        name=pwd.getpwuid(uid).pw_name
+
         call("systemd-run","--quiet",f"--unit={state['dnsUnit'][:-8]}",
              "--service-type=exec",f"--property=User={name}",
              "--property=NoNewPrivileges=yes",

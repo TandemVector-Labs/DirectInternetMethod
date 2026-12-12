@@ -116,4 +116,34 @@ with patch.object(m,"call",side_effect=AssertionError("DNS command must not run"
     yes("unsafe domain denied before network effect",
         refuses(lambda:m.change_link("enp1s0",["192.168.20.1"],["--system"],True),
                 "UNSAFE_DOMAIN_ARGS"))
+# Rootless admission checks: only the OS account's canonical /home path
+# may authorize privileged DNS opt-in. No native service/network call.
+import pwd
+native_uid=os.getuid()
+native_account=pwd.getpwuid(native_uid)
+native_home=pathlib.Path(native_account.pw_dir)
+if (native_uid>0 and native_home.is_dir() and
+    str(native_home).startswith("/home/") and native_home.resolve()==native_home):
+    yes("registered canonical home admitted",
+        m.admitted_user_home(str(native_home),native_uid)==
+        (native_home,native_account.pw_name))
+    with tempfile.TemporaryDirectory(prefix="dim-r065-home-") as outside:
+        outside_as_home="/home/.."+outside
+        yes("reject home traversal outside home root",
+            refuses(lambda:m.admitted_user_home(outside_as_home,native_uid),
+                    "INVALID_USER_HOME"))
+    with patch("pwd.getpwuid",
+               return_value=types.SimpleNamespace(pw_dir="/home/unrelated",
+                                                 pw_name="mismatch")):
+        yes("reject another account home with same uid",
+            refuses(lambda:m.admitted_user_home(str(native_home),native_uid),
+                    "HOME_ACCOUNT_MISMATCH"))
+    with patch.object(pathlib.Path,"resolve",
+                      return_value=pathlib.Path("/tmp/redirect")):
+        yes("reject symlinked home ancestor",
+            refuses(lambda:m.admitted_user_home(str(native_home),native_uid),
+                    "INVALID_USER_HOME"))
+else:
+    print("SKIP native account-home checks: no nonroot canonical /home user")
+
 print(f"PASS selective_dns_negative_contract {ok}/{ok} cases, NO host mutation")
