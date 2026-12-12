@@ -78,4 +78,42 @@ with tempfile.TemporaryDirectory(prefix="dim-r247-optin-") as d:
  p.unlink();p.symlink_to(app/"strategy.txt")
  yes("reject symlink optin",refuses(lambda:m.valid_optin(home,uid),"SELECTIVE_DNS_OPT_IN_MISSING"))
 yes("no daemon/port at module import",not m.STATE_DIR.exists() and not m.CONF.exists())
+
+# R065 follow-on: a root-level subprocess helper must not resolve PATH binaries.
+observed=[]
+def observed_run(argv,**kwargs):
+    observed.append((argv,kwargs))
+    return types.SimpleNamespace(returncode=0,stdout="ok",stderr="")
+system_binary=types.SimpleNamespace(st_mode=stat.S_IFREG|0o755,st_uid=0)
+with tempfile.TemporaryDirectory(prefix="dim-r065-path-poison-") as directory:
+    fake=pathlib.Path(directory)/"resolvectl"
+    marker=pathlib.Path(directory)/"not-executed"
+    fake.write_text("#!/bin/sh\nprintf EXECUTED > '"+str(marker)+"'\n")
+    fake.chmod(0o700)
+    with patch.dict(os.environ,{"PATH":directory+os.pathsep+os.environ.get("PATH","")}):
+        with patch.object(m.os,"lstat",return_value=system_binary):
+            with patch.object(m.subprocess,"run",side_effect=observed_run):
+                m.call("resolvectl","--version",timeout=3)
+    yes("PATH cannot select a user-owned root helper", not marker.exists() and
+        len(observed)==1 and observed[0][0]==("/usr/bin/resolvectl","--version") and
+        observed[0][1].get("timeout")==3 and "shell" not in observed[0][1])
+with patch.object(m.subprocess,"run",side_effect=AssertionError("unexpected spawn")):
+    yes("unknown executable denied before spawn",
+        refuses(lambda:m.call("unknown-command","arg"),"CMD_EXECUTABLE_NOT_TRUSTED"))
+with patch.object(m.os,"lstat",
+                  return_value=types.SimpleNamespace(st_mode=stat.S_IFREG|0o777,st_uid=0)):
+    with patch.object(m.subprocess,"run",side_effect=AssertionError("unsafe spawn")):
+        yes("group/world-writable executable rejected",
+            refuses(lambda:m.call("resolvectl","--version"),"CMD_TRUSTED_EXECUTABLE_UNSAFE"))
+yes("valid routed and normal domains preserved",
+    m.safe_domains(["~.","corp.example","lan-network_1"]) and m.safe_domains([]))
+yes("leading command option rejected as DNS domain",
+    not m.safe_domains(["--system"]))
+s=state();s["baseline"]["domains"]=["--system"]
+yes("root-owned baseline rejects option-injected state",
+    refuses(lambda:m.validate_state(s),"BASE_DOMAINS_INVALID"))
+with patch.object(m,"call",side_effect=AssertionError("DNS command must not run")):
+    yes("unsafe domain denied before network effect",
+        refuses(lambda:m.change_link("enp1s0",["192.168.20.1"],["--system"],True),
+                "UNSAFE_DOMAIN_ARGS"))
 print(f"PASS selective_dns_negative_contract {ok}/{ok} cases, NO host mutation")
