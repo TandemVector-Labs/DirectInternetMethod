@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,10 +15,38 @@ namespace DirectInternetMethod;
 
 public partial class MainWindow : Window
 {
+    // Official FOLDERID_ProgramFiles, not a process environment expansion.
+    static readonly Guid ProgramFilesFolderId =
+        new("905E63B6-C1BF-494E-B29C-65B732D3D21A");
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    static extern int SHGetKnownFolderPath(
+        ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    static string TrustedProgramFilesDirectory()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Windows Program Files is required.");
+        var folder = ProgramFilesFolderId;
+        var hr = SHGetKnownFolderPath(ref folder, 0, IntPtr.Zero, out var pointer);
+        if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+        try
+        {
+            var raw = Marshal.PtrToStringUni(pointer);
+            if (string.IsNullOrWhiteSpace(raw) || !Path.IsPathFullyQualified(raw))
+                throw new IOException("Windows Program Files known folder is unavailable.");
+            return Path.GetFullPath(raw);
+        }
+        finally
+        {
+            if (pointer != IntPtr.Zero) Marshal.FreeCoTaskMem(pointer);
+        }
+    }
+
     readonly string appDir = AppContext.BaseDirectory;
     readonly string statePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "PrivilegedState", "DnsRuntime", "state.json");
     readonly string actionStatusPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "PrivilegedState", "action-status.json");
-    readonly string bundledPwshPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DirectInternetMethod", "Privileged", "runtime", "pwsh", "pwsh.exe");
+    readonly string bundledPwshPath = Path.Combine(TrustedProgramFilesDirectory(), "DirectInternetMethod", "Privileged", "runtime", "pwsh", "pwsh.exe");
     readonly Brush ok = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#68E8A6"));
     readonly Brush warn = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FFD166"));
     readonly Brush bad = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FF7A85"));

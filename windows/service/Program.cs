@@ -164,9 +164,11 @@ internal static class Program
     // UserConfig stays separate: service state is secured with an explicit DACL.
     static string PrivateStateDir => Path.Combine(RuntimeDir, "PrivilegedState");
     static string DnsRuntimeDir => Path.Combine(PrivateStateDir, "DnsRuntime");
+    // Use the same Windows-owned ProgramData known-folder API as RuntimeDir.
+    // The legacy path is observed only for safe reconciliation, never trusted
+    // as a writable privileged runtime.
     static string LegacyDnsRuntimeDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "DirectDnsDpiHarness");
+        TrustedProgramDataDirectory(), "DirectDnsDpiHarness");
     static string LegacyNetworkStatePath => Path.Combine(LegacyDnsRuntimeDir, "state.json");
     static string LegacyCtrldDir => Path.Combine(LegacyDnsRuntimeDir, "ctrld");
     static string LogPath => Path.Combine(PrivateStateDir, "service.log");

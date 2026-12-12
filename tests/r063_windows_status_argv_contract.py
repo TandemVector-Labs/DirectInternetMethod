@@ -12,6 +12,14 @@ SOURCE = Path(__file__).resolve().parents[1] / "windows/gui/MainWindow.xaml.cs"
 
 
 def check(source: str) -> None:
+    # Selecting a bundled executable from ProgramFiles environment variables
+    # is not a trusted process boundary, even with typed argument tokens.
+    if source.count("905E63B6-C1BF-494E-B29C-65B732D3D21A") != 1:
+        raise AssertionError("MISSING_OFFICIAL_PROGRAMFILES_KNOWNFOLDER_GUID")
+    if "SHGetKnownFolderPath(ref folder, 0, IntPtr.Zero, out var pointer)" not in source:
+        raise AssertionError("MISSING_OS_KNOWNFOLDER_API")
+    if source.count("readonly string bundledPwshPath = Path.Combine(TrustedProgramFilesDirectory(),") != 1:
+        raise AssertionError("UNTRUSTED_BUNDLED_PWSH_EXECUTABLE_ROOT")
     signature = "async Task<string> RunPwshCaptureAsync()"
     if source.count(signature) != 1 or source.count("await RunPwshCaptureAsync();") != 1:
         raise AssertionError("STATUS_CALL_MUST_HAVE_NO_DYNAMIC_PARAMETERS")
@@ -87,6 +95,9 @@ def main() -> int:
     source = SOURCE.read_text(encoding="utf-8")
     check(source)
     mutations = (
+        source.replace(
+            "readonly string bundledPwshPath = Path.Combine(TrustedProgramFilesDirectory(),",
+            "readonly string bundledPwshPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),", 1),
         source.replace("psi.ArgumentList.Add(argument);", "psi.Arguments += argument;", 1),
         source.replace('"-File",', '"-Command",', 1),
         source.replace('Path.Combine(appDir, "Status.ps1")', 'Path.Combine(appDir, script)', 1),
@@ -110,7 +121,7 @@ def main() -> int:
         except AssertionError:
             continue
         raise AssertionError("HOSTILE_MUTATION_UNDETECTED:" + str(i))
-    print("R063_STATUS_PWSH_ARGV_STATIC_PASS: 1 positive, 8 expected negative; no process spawned")
+    print("R063_STATUS_PWSH_ARGV_STATIC_PASS: 1 positive, 9 expected negative; no process spawned")
     return 0
 
 
