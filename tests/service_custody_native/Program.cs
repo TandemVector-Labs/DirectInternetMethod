@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -67,6 +68,50 @@ try
     }
     if (!refused)
         throw new InvalidOperationException("WRITABLE_TEMP_WAS_ADMITTED_AS_PRIVILEGED");
+    // Reuse the production private-state ACL factory, but instantiate it ONLY
+    // under the hosted runner's disposable temp tree. Never touch ProgramData
+    // or call EnsurePrivateStateDirectory on a physical owner machine.
+    var builder = program.GetMethod("BuildPrivateStateAcl",
+        BindingFlags.Static | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("PRIVATE_STATE_ACL_FACTORY_MISSING");
+    var privateAcl = builder.Invoke(null, null) as DirectorySecurity
+        ?? throw new InvalidOperationException("PRIVATE_STATE_ACL_FACTORY_INVALID");
+    if (!privateAcl.AreAccessRulesProtected)
+        throw new InvalidOperationException("PRIVATE_STATE_MUST_DISABLE_INHERITANCE");
+    var sawSystem = false;
+    var sawAdmins = false;
+    var sawUsers = false;
+    const FileSystemRights mutation = FileSystemRights.Write | FileSystemRights.Delete |
+        FileSystemRights.DeleteSubdirectoriesAndFiles |
+        FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+    foreach (FileSystemAccessRule rule in privateAcl.GetAccessRules(
+        true, true, typeof(SecurityIdentifier)))
+    {
+        if (rule.AccessControlType != AccessControlType.Allow)
+            throw new InvalidOperationException("PRIVATE_STATE_UNEXPECTED_DENY_RULE");
+        var sid = (SecurityIdentifier)rule.IdentityReference;
+        if (sid.IsWellKnown(WellKnownSidType.LocalSystemSid))
+            sawSystem = (rule.FileSystemRights & FileSystemRights.FullControl) ==
+                FileSystemRights.FullControl;
+        else if (sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid))
+            sawAdmins = (rule.FileSystemRights & FileSystemRights.FullControl) ==
+                FileSystemRights.FullControl;
+        else if (sid.IsWellKnown(WellKnownSidType.BuiltinUsersSid))
+        {
+            sawUsers = (rule.FileSystemRights & mutation) == 0;
+            if (!sawUsers)
+                throw new InvalidOperationException("PRIVATE_STATE_USERS_HAVE_WRITE");
+        }
+        else
+            throw new InvalidOperationException("PRIVATE_STATE_UNTRUSTED_SID");
+    }
+    if (!sawSystem || !sawAdmins || !sawUsers)
+        throw new InvalidOperationException("PRIVATE_STATE_REQUIRED_ACL_ROLE_MISSING");
+    var privateTestDir = Path.Combine(root, "disposable-private-state");
+    FileSystemAclExtensions.CreateDirectory(privateAcl, privateTestDir);
+    var actualPrivateAcl = new DirectoryInfo(privateTestDir).GetAccessControl();
+    if (!actualPrivateAcl.AreAccessRulesProtected)
+        throw new InvalidOperationException("PRIVATE_STATE_ON_DISK_INHERITANCE_CHANGED");
     var file = Path.Combine(root, "disposable-verified-stage.bin");
     var bytes = new byte[] {0x44, 0x49, 0x4D, 0x2D, 0x51, 0x41};
     File.WriteAllBytes(file, bytes);
@@ -94,6 +139,8 @@ try
         PinnedFileRejectsOverwrite = true,
         ProgramDataKnownFolderParity = true,
         EnvPoisonResistant = true,
+        PrivateStateAclFactoryProtected = true,
+        PrivateStateUsersHaveNoMutationRights = true,
         ServiceStarted = false,
         InstallerExecuted = false,
         OwnerHostModified = false

@@ -89,7 +89,9 @@ internal static class Program
         if (_statusHandle == IntPtr.Zero) return;
 
         SetState(SERVICE_START_PENDING, 0, 3000);
-        Directory.CreateDirectory(RuntimeDir);
+        // No privileged file I/O before the owner-private state root is admitted.
+        try { EnsurePrivateStateDirectory(); }
+        catch { SetState(SERVICE_STOPPED, 0, 0); return; }
         Log("service-start");
         SetState(SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN, 0);
         // Post-upgrade cleanup must happen AFTER the new service has started.
@@ -159,20 +161,46 @@ internal static class Program
     static string RuntimeDir => Path.Combine(
         TrustedProgramDataDirectory(), "DirectInternetMethod");
 
-    static string LogPath => Path.Combine(RuntimeDir, "service.log");
-    static string ActionStatusPath => Path.Combine(RuntimeDir, "action-status.json");
+    // UserConfig stays separate: service state is secured with an explicit DACL.
+    static string PrivateStateDir => Path.Combine(RuntimeDir, "PrivilegedState");
+    static string DnsRuntimeDir => Path.Combine(PrivateStateDir, "DnsRuntime");
+    static string LegacyDnsRuntimeDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "DirectDnsDpiHarness");
+    static string LegacyNetworkStatePath => Path.Combine(LegacyDnsRuntimeDir, "state.json");
+    static string LegacyCtrldDir => Path.Combine(LegacyDnsRuntimeDir, "ctrld");
+    static string LogPath => Path.Combine(PrivateStateDir, "service.log");
+    static string ActionStatusPath => Path.Combine(PrivateStateDir, "action-status.json");
 
     static string PwshPath =>
         Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "runtime", "pwsh", "pwsh.exe"));
 
 
-    static string UpdatesDir => Path.Combine(RuntimeDir, "updates");
-    static string PendingUpdatePath => Path.Combine(RuntimeDir, "pending-update.json");
+    static string UpdatesDir => Path.Combine(PrivateStateDir, "updates");
+    static string PendingUpdatePath => Path.Combine(PrivateStateDir, "pending-update.json");
+    static string LegacyPendingUpdatePath => Path.Combine(RuntimeDir, "pending-update.json");
+    static string LegacyUpdatesDir => Path.Combine(RuntimeDir, "updates");
     // Only one owned staging installer may exist for an active update.
     static string OwnedUpdateInstallerPath => Path.Combine(UpdatesDir, "DirectInternetMethod-update-stage.exe");
-    static string NetworkStatePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "DirectDnsDpiHarness", "state.json");
+    static string NetworkStatePath => Path.Combine(DnsRuntimeDir, "state.json");
+
+    static bool HasLegacyDnsRuntime() =>
+        Directory.Exists(LegacyDnsRuntimeDir) ||
+        File.Exists(LegacyNetworkStatePath) ||
+        Directory.Exists(LegacyCtrldDir);
+
+    static bool LegacyDnsRuntimeBlocksAction(
+        string actionName, bool legacyExists, bool privateStateExists) =>
+        legacyExists &&
+        ((actionName != "stop" && actionName != "recovery") || !privateStateExists);
+
+    static void RejectLegacyDnsRuntime()
+    {
+        // Start/update must preserve and reject the legacy writable root.
+        if (HasLegacyDnsRuntime())
+            throw new InvalidOperationException(
+                "Legacy DirectDnsDpiHarness runtime requires owner reconciliation.");
+    }
 
     static readonly HttpClient UpdateHttp = CreateUpdateHttp();
 
@@ -262,6 +290,7 @@ internal static class Program
 
     static void WriteJsonAtomic(string path, object payload)
     {
+        EnsurePrivateStateDirectory();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(payload), new UTF8Encoding(false));
@@ -288,9 +317,8 @@ internal static class Program
         return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
-    // Source-adapted from GOD13emad/DirectInternetMethod PR #62, exact HEAD
-    // 85bbb89ac9881e65d31755209da8e97395cd0114.
-    // Read-only ACL admission. Do not change existing owner policy or repair ACLs.
+    // Adapted from already-reviewed personal PR #62: user-writable ACLs
+    // remain a security HOLD, not permission to rewrite OS policy.
     static void AssertNoUntrustedAclRights(string directory, FileSystemRights forbiddenRights)
     {
         var info = new DirectoryInfo(directory);
@@ -318,13 +346,56 @@ internal static class Program
         }
     }
 
-    static void VerifyUpdaterStagingCustody()
+    static DirectorySecurity BuildPrivateStateAcl()
     {
-        // If a nonprivileged user can replace the parent directory, the service
-        // must stop before writing or executing any staged EXE.
+        // Explicit protected DACL at creation, not a post-creation ACL fix.
+        var acl = new DirectorySecurity();
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (var (role, rights) in new[]
+        {
+            (WellKnownSidType.LocalSystemSid, FileSystemRights.FullControl),
+            (WellKnownSidType.BuiltinAdministratorsSid, FileSystemRights.FullControl),
+            (WellKnownSidType.BuiltinUsersSid, FileSystemRights.ReadAndExecute)
+        })
+        {
+            acl.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(role, null), rights,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+        }
+        return acl;
+    }
+
+    static void EnsurePrivateStateDirectory()
+    {
+        Directory.CreateDirectory(RuntimeDir);
+        // The parent intentionally hosts user-writable UserConfig. Only parent
+        // deletion/ACL/owner authority could replace its secured child.
         AssertNoUntrustedAclRights(RuntimeDir,
             FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
             FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+        // Atomic Windows create-with-security: if preexisting, ACL is NOT changed;
+        // reject attacker-precreated, redirected or wrongly owned paths.
+        FileSystemAclExtensions.CreateDirectory(BuildPrivateStateAcl(), PrivateStateDir);
+        AssertNoUntrustedAclRights(PrivateStateDir,
+            FileSystemRights.Write | FileSystemRights.Delete |
+            FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+        // DNS state and ctrld config must be in a separate protected child.
+        FileSystemAclExtensions.CreateDirectory(BuildPrivateStateAcl(), DnsRuntimeDir);
+        AssertNoUntrustedAclRights(DnsRuntimeDir,
+            FileSystemRights.Write | FileSystemRights.Delete |
+            FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+    }
+
+    static void VerifyUpdaterStagingCustody()
+    {
+        // A non-privileged caller must not replace the updates DIRECTORY.
+        AssertNoUntrustedAclRights(RuntimeDir,
+            FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+        // Nor may it precreate, rename, delete, overwrite or own staged executables.
         AssertNoUntrustedAclRights(UpdatesDir,
             FileSystemRights.Write | FileSystemRights.Delete |
             FileSystemRights.DeleteSubdirectoriesAndFiles |
@@ -381,6 +452,14 @@ internal static class Program
 
         try
         {
+            EnsurePrivateStateDirectory();
+            RejectLegacyDnsRuntime();
+            // Legacy pending/installer evidence is preserved for owner-controlled
+            // reconciliation. Never run two different staging layouts at once.
+            if (File.Exists(LegacyPendingUpdatePath) ||
+                File.Exists(Path.Combine(LegacyUpdatesDir, "DirectInternetMethod-update-stage.exe")) ||
+                File.Exists(Path.Combine(LegacyUpdatesDir, "DirectInternetMethod-update-stage.exe.part")))
+                throw new IOException("Unreconciled legacy updater evidence; refusing another stage.");
             if (File.Exists(NetworkStatePath))
             {
                 WriteActionStatus(action, "error", -10, "Direct Method must be OFF before update.");
@@ -426,8 +505,10 @@ internal static class Program
             }
             File.Move(partPath, finalPath); // Never overwrite a pending/foreign installer.
 
-            // Prevent a distinct process from rewriting/deleting the verified stage
-            // during executable launch. A disallowed junction is never followed.
+            // The .part checksum is not proof that finalPath is still that file:
+            // a writable/replaced pathname between verification and CreateProcess
+            // could launch different bytes. Reject junctions and pin one native
+            // file object, with no shared WRITE or DELETE, through Process.Start.
             if ((File.GetAttributes(finalPath) & FileAttributes.ReparsePoint) != 0 ||
                 (File.GetAttributes(UpdatesDir) & FileAttributes.ReparsePoint) != 0)
                 throw new CryptographicException("Owned installer stage or directory is a reparse point.");
@@ -510,6 +591,7 @@ internal static class Program
     {
         try
         {
+            EnsurePrivateStateDirectory();
             if (!File.Exists(PendingUpdatePath)) return;
             using var doc = JsonDocument.Parse(File.ReadAllText(PendingUpdatePath));
             var targetText = doc.RootElement.GetProperty("targetVersion").GetString() ?? "";
@@ -589,6 +671,13 @@ internal static class Program
 
         try
         {
+            EnsurePrivateStateDirectory();
+            // The legacy parent must not become a user-controlled veto on
+            // stopping already-owned, private DNS state. Start still blocks.
+            if (LegacyDnsRuntimeBlocksAction(
+                actionName, HasLegacyDnsRuntime(), File.Exists(NetworkStatePath)))
+                throw new InvalidOperationException(
+                    "Legacy DNS runtime is unresolved; verified private state is required for Stop/Recovery.");
             var script = Path.Combine(AppContext.BaseDirectory, scriptName);
             if (!File.Exists(script))
             {
@@ -652,7 +741,7 @@ internal static class Program
     {
         try
         {
-            Directory.CreateDirectory(RuntimeDir);
+            EnsurePrivateStateDirectory();
             var payload = System.Text.Json.JsonSerializer.Serialize(new
             {
                 schema = 1,
@@ -683,7 +772,7 @@ internal static class Program
     {
         try
         {
-            Directory.CreateDirectory(RuntimeDir);
+            EnsurePrivateStateDirectory();
             File.AppendAllText(LogPath, $"{DateTimeOffset.Now:O} {message}{Environment.NewLine}", Encoding.UTF8);
         }
         catch { }

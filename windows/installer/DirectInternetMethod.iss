@@ -255,7 +255,7 @@ var
   Params: String;
 begin
   CtrldExe := ExpandConstant('{commonpf}\DirectInternetMethod\Privileged\bin\ctrld\ctrld.exe');
-  CtrldConfig := ExpandConstant('{commonappdata}\DirectDnsDpiHarness\ctrld\ctrld.toml');
+  CtrldConfig := ExpandConstant('{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\ctrld\ctrld.toml');
   BinPath := '\"' + CtrldExe + '\" run -s -c \"' + CtrldConfig + '\"';
 
   if CtrldServiceExists() and (not CtrldServiceOwned()) then
@@ -322,8 +322,15 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   StatePath: String;
+  LegacyRuntime: String;
 begin
-  StatePath := ExpandConstant('{commonappdata}\DirectDnsDpiHarness\state.json');
+  StatePath := ExpandConstant('{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\state.json');
+  LegacyRuntime := ExpandConstant('{commonappdata}\DirectDnsDpiHarness');
+  if DirExists(LegacyRuntime) then
+  begin
+    Result := 'Legacy DNS runtime exists. Owner reconciliation required before upgrade; no automatic delete or ACL reset.';
+    exit;
+  end;
   if DIMExistingAppPathConflicts() then
   begin
     Result := 'Existing Direct Internet Method installation is registered in a different location, or a previous unregistered program copy exists. Side-by-side installation refused.';
@@ -348,7 +355,7 @@ procedure CompletePendingDirectUpdate();
 var
   PendingPath: String;
 begin
-  PendingPath := ExpandConstant('{commonappdata}\DirectInternetMethod\pending-update.json');
+  PendingPath := ExpandConstant('{commonappdata}\DirectInternetMethod\PrivilegedState\pending-update.json');
   // Do not report an update as completed or delete SHA/provenance while Setup
   // is still running. Only the installed service, after restart, may verify
   // the exact staged installer hash and then close its one pending slot.
@@ -372,9 +379,17 @@ var
   ScriptPath: String;
   PwshPath: String;
   StatePath: String;
+  LegacyRuntime: String;
   Args: String;
 begin
-  StatePath := ExpandConstant('{commonappdata}\DirectDnsDpiHarness\state.json');
+  LegacyRuntime := ExpandConstant('{commonappdata}\DirectDnsDpiHarness');
+  if DirExists(LegacyRuntime) then
+  begin
+    MsgBox('Legacy DNS runtime requires owner reconciliation. Uninstall cancelled; no network or data change.', mbError, MB_OK);
+    Result := False;
+    exit;
+  end;
+  StatePath := ExpandConstant('{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\state.json');
   if FileExists(StatePath) then
   begin
     ScriptPath := ExpandConstant('{commonpf}\DirectInternetMethod\Privileged\app\Recovery.ps1');

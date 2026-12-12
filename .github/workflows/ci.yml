@@ -60,6 +60,8 @@ jobs:
           python3 tests/adult_coverage_data_audit.py
           python3 tests/router_gateway_contract_audit.py
           python3 tests/release_metadata_audit.py
+          python3 tests/r061_windows_service_curl_contract.py
+          python3 tests/r063_windows_status_argv_contract.py
           python3 tests/release_publication_negative_regression.py
           python3 tests/unsigned_public_release_contract.py --fixtures
           python3 tests/hosted_release_tools.py --selftest
@@ -301,6 +303,8 @@ jobs:
           python tests/windows_legacy_151_stage_finalize_contract.py
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
           python tests/windows_contract_audit.py
+          python tests/r061_windows_service_curl_contract.py
+          python tests/r063_windows_status_argv_contract.py
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
           python tests/adult_coverage_data_audit.py
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }

@@ -9,7 +9,10 @@ $Ctrld=Join-Path $CtrldDir 'ctrld.exe'
 $CtrldServiceName='ctrld'
 $CtrldSock=Join-Path $CtrldDir 'ctrld_control.sock'
 $ZapretDir=Join-Path $Root 'bin\zapret'
-$Runtime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$RuntimeOwnerRoot=Join-Path $env:ProgramData 'DirectInternetMethod'
+$PrivateStateDir=Join-Path $RuntimeOwnerRoot 'PrivilegedState'
+$LegacyRuntime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'
 $RuntimeCtrld=Join-Path $Runtime 'ctrld'
 $RuntimeConfig=Join-Path $RuntimeCtrld 'ctrld.toml'
 $StatePath=Join-Path $Runtime 'state.json'
@@ -130,6 +133,51 @@ function Get-Ula{
 if(-not(Test-Admin)){
  $p=Start-Process pwsh.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath) -PassThru -Wait
  exit $p.ExitCode
+}
+
+function Assert-PrivateDnsRuntimeCustody {
+    $paths=@($RuntimeOwnerRoot,$PrivateStateDir,$Runtime)
+    if(Test-Path -LiteralPath $RuntimeCtrld){$paths+=,$RuntimeCtrld}
+    foreach($path in $paths){
+        $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            throw 'DNS_PRIVATE_RUNTIME_REDIRECTED'
+        }
+        $acl=Get-Acl -LiteralPath $path -ErrorAction Stop
+        $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier])
+        if((-not $owner.IsWellKnown([Security.Principal.WellKnownSidType]::LocalSystemSid)) -and
+           (-not $owner.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid))){
+            throw 'DNS_PRIVATE_RUNTIME_OWNER_UNTRUSTED'
+        }
+        $forbidden=([Security.AccessControl.FileSystemRights]::Delete -bor
+            [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [Security.AccessControl.FileSystemRights]::TakeOwnership)
+        if($path -ne $RuntimeOwnerRoot){
+            $forbidden=$forbidden -bor [Security.AccessControl.FileSystemRights]::Write
+        }
+        foreach($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+            if($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+               ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)){
+                continue
+            }
+            $sid=[Security.Principal.SecurityIdentifier]$ace.IdentityReference
+            if($sid.IsWellKnown([Security.Principal.WellKnownSidType]::LocalSystemSid) -or
+               $sid.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid)){
+                continue
+            }
+            if($ace.FileSystemRights -band $forbidden){throw 'DNS_PRIVATE_RUNTIME_UNTRUSTED_MUTATION'}
+        }
+    }
+}
+
+Assert-PrivateDnsRuntimeCustody
+
+# Legacy presence alone must never block cleanup of verified private state.
+# Without a private state file, do not claim legacy ownership or mutate the network.
+if((Test-Path -LiteralPath $LegacyRuntime) -and
+   -not(Test-Path -LiteralPath $StatePath -PathType Leaf)){
+    throw 'LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED'
 }
 
 if(-not(Test-Path -LiteralPath $StatePath)){

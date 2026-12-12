@@ -63,7 +63,73 @@ check("ui_layout_rounding", 'UseLayoutRounding="True"' in xaml and 'SnapsToDevic
 check("ui_footer_responsive_no_stack_overflow", '<WrapPanel Orientation="Horizontal">' in xaml and 'TextWrapping="Wrap"' in xaml and '<ColumnDefinition Width="360"/>' in xaml)
 check("target_hostlist_scope", "^gemini.google.com" in hostlist.splitlines() and all(x not in hostlist.splitlines() for x in ("pornhub.com","phncdn.com","xvideos.com","xnxx.com","xhamster.com")) and all(x in adult_fallback.splitlines() for x in ("pornhub.com","phncdn.com","xvideos.com","xvideos-cdn.com","xvcdn.com","xnxx.com","xnxx-cdn.com","xhamster.com","xhcdn.com","redtube.com","rdtcdn.com")))
 check("critical_global_services_hostlist", all(x in hostlist.splitlines() for x in ("openai.com","chatgpt.com","oaistatic.com","oaiusercontent.com","github.com","githubusercontent.com","githubassets.com","reddit.com","redditstatic.com","redditmedia.com","redd.it")))
-check("custom_site_hostlist", all(x in start for x in ("$CustomHosts=Join-Path $UserConfigDir 'custom-hosts.txt'","$RuntimeHostList=Join-Path $env:ProgramData 'DirectInternetMethod\\runtime-hosts.txt'","USER_CONFIG_INVALID","WriteAllLines($RuntimeHostList")) and all(x in gui for x in ("CustomSites_Click","NormalizeCustomSite","customHostsPath","Maximum 256 entries")) and 'Content="Custom Sites"' in xaml and 'DirectInternetMethod\\UserConfig' in iss and 'users-modify' in iss)
+check("r073_dns_runtime_private_custody",
+    all(x in svc for x in (
+        'static string DnsRuntimeDir => Path.Combine(PrivateStateDir, "DnsRuntime");',
+        'static string NetworkStatePath => Path.Combine(DnsRuntimeDir, "state.json");',
+        'FileSystemAclExtensions.CreateDirectory(BuildPrivateStateAcl(), DnsRuntimeDir);',
+        'AssertNoUntrustedAclRights(DnsRuntimeDir,',
+        'RejectLegacyDnsRuntime();'))
+    and all(x in start for x in (
+        "$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'",
+        "foreach($path in $custodyPaths)",
+        "LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED"))
+    and all(
+        "$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'" in script
+        and "function Assert-PrivateDnsRuntimeCustody {" in script
+        and "Assert-PrivateDnsRuntimeCustody" in script
+        and "DNS_PRIVATE_RUNTIME_UNTRUSTED_MUTATION" in script
+        and "LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED" in script
+        for script in (stop,recovery))
+    and all(x in status for x in (
+        r"DirectInternetMethod\PrivilegedState\DnsRuntime\state.json",
+        "legacyRuntimeUnreconciled"))
+    and '"DirectInternetMethod", "PrivilegedState", "DnsRuntime", "state.json"' in gui
+    and all(x in iss for x in (
+        r"{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\ctrld\ctrld.toml",
+        r"{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\state.json",
+        r"{commonappdata}\DirectInternetMethod\PrivilegedState\pending-update.json",
+        "if DirExists(LegacyRuntime) then"))
+    and r"DirectDnsDpiHarness\state.json" not in iss
+    and r"DirectDnsDpiHarness\ctrld\ctrld.toml" not in iss)
+
+check("r075_legacy_root_cannot_veto_verified_private_stop_recovery",
+    all(x in svc for x in (
+        'static bool LegacyDnsRuntimeBlocksAction(',
+        '(actionName != "stop" && actionName != "recovery") || !privateStateExists',
+        'actionName, HasLegacyDnsRuntime(), File.Exists(NetworkStatePath)))'))
+    and all(
+        "Assert-PrivateDnsRuntimeCustody\n\n" in script
+        and "if((Test-Path -LiteralPath $LegacyRuntime) -and" in script
+        and "-not(Test-Path -LiteralPath $StatePath -PathType Leaf))" in script
+        for script in (stop,recovery))
+    and "$privateStateFilePresent=Test-Path -LiteralPath $StatePath -PathType Leaf" in status
+    and "$legacyOnlyHold=[bool]($legacyRuntimeUnreconciled -and (-not $privateStateFilePresent))" in status
+    and "$mode=if($legacyOnlyHold){'BLOCKED'}elseif($legacyRuntimeUnreconciled){'DEGRADED'}" in status
+    and 'StopButton.IsEnabled = mode is "ACTIVE" or "CONFLICT" or "DEGRADED"' in gui
+    and 'RecoveryButton.IsEnabled = mode is "DEGRADED" or "CONFLICT"' in gui)
+
+check("r076_orphan_ula_requires_independent_ownership_before_any_mutation",
+    all(x in recovery for x in (
+        "function Test-UlaRemovalEvidence(",
+        "if($StateOwned){return $true}",
+        "if($RuleCount -le 0){return $false}",
+        "$CtrldCount -gt 0 -or $WinwsCount -gt 0 -or",
+        "$DriverCount -gt 0 -or $PrivateRuntimeExists)",
+        "$ownedTrace=[bool]($stateOwned -or $ownedRules.Count -gt 0",
+        "if($ownedUla){throw 'RECOVERY_ORPHAN_ULA_OWNER_UNVERIFIED'}",
+        "$canRemoveOwnedUla=Test-UlaRemovalEvidence",
+        "if($ownedUla -and -not $canRemoveOwnedUla)",
+        "throw 'RECOVERY_ULA_OWNER_EVIDENCE_INSUFFICIENT'",
+        "if($ownedUla -and $canRemoveOwnedUla){\n Remove-NetIPAddress",
+    ))
+    and recovery.index("if(-not $ownedTrace)") <
+        recovery.index("foreach($r in $ownedRules){") <
+        recovery.index("Remove-NetIPAddress")
+    and recovery.index("if($ownedUla -and -not $canRemoveOwnedUla)") <
+        recovery.index("foreach($r in $ownedRules){"))
+
+check("custom_site_hostlist", all(x in start for x in ("$CustomHosts=Join-Path $UserConfigDir 'custom-hosts.txt'","$PrivateStateDir=Join-Path $RuntimeOwnerRoot 'PrivilegedState'", "$RuntimeHostList=Join-Path $PrivateStateDir 'runtime-hosts.txt'", "function Assert-PrivilegedHostListCustody {", "Get-Acl -LiteralPath $path -ErrorAction Stop", "Assert-PrivilegedHostListCustody","USER_CONFIG_INVALID","WriteAllLines($RuntimeHostList")) and all(x in gui for x in ("CustomSites_Click","NormalizeCustomSite","customHostsPath","Maximum 256 entries")) and 'Content="Custom Sites"' in xaml and 'DirectInternetMethod\\UserConfig' in iss and 'users-modify' in iss)
 check("strategy_profiles", all(x in start for x in ("$StrategyFile=Join-Path $UserConfigDir 'strategy.txt'","balanced","compatibility","strong","fakedsplit","hostfakesplit","sniext+1","STRATEGY_INVALID")) and all(x in gui for x in ("Strategy_Click","strategyPath","Compatibility","Strong")) and 'Content="Strategy"' in xaml)
 check("all_sites_scope_optional_default_targeted", all(x in start for x in ("$ScopeFile=Join-Path $UserConfigDir 'scope.txt'","$scope='targeted'","all-sites","SCOPE_INVALID","Add-ScopeHost")) and all(x in gui for x in ("scopePath","Apply DPI strategy to all web sites (experimental)","all-sites","targeted")))
 check("ui_gemini_adult_live_checks", all(x in xaml for x in ('Text="Gemini"','Text="Adult coverage"','x:Name="AdultSiteCheckToggle"','x:Name="GeminiText"','x:Name="AdultSiteText"')) and all(x in gui for x in ("https://www.pornhub.com/","https://www.xvideos.com/","https://www.xnxx.com/","https://xhamster.com/","FmtAdult")) and "pornhub" not in xaml.lower())
@@ -146,7 +212,7 @@ check("installer_service_recovery", 'failure "' in iss and "failureflag" in iss)
 check("installer_preserves_pending_update_until_service_SHA_verifies",
     "CompletePendingDirectUpdate" in iss and "pending-update.json" in iss
     and "new service completes SHA-checked cleanup" in iss
-    and r"PendingPath := ExpandConstant('{commonappdata}\DirectInternetMethod\pending-update.json')" in iss
+    and r"PendingPath := ExpandConstant('{commonappdata}\DirectInternetMethod\PrivilegedState\pending-update.json')" in iss
     and "DeleteFile(PendingPath)" not in iss
     and '"action":"update","phase":"done"' not in iss)
 check("installer_ctrld_owned_demand_service", "CtrldServiceName = 'ctrld'" in iss and "InstallOrUpdateCtrldService" in iss and "start= demand" in iss and "CurrentControlSet\\Services\\" in iss)

@@ -20,8 +20,11 @@ $AdultEnabledFile=Join-Path $UserConfigDir 'adult-enabled.txt'
 $AdultHosts=Join-Path $UserConfigDir 'adult-hosts.txt'
 $StrategyFile=Join-Path $UserConfigDir 'strategy.txt'
 $ScopeFile=Join-Path $UserConfigDir 'scope.txt'
-$RuntimeHostList=Join-Path $env:ProgramData 'DirectInternetMethod\runtime-hosts.txt'
-$Runtime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$RuntimeOwnerRoot=Join-Path $env:ProgramData 'DirectInternetMethod'
+$PrivateStateDir=Join-Path $RuntimeOwnerRoot 'PrivilegedState'
+$RuntimeHostList=Join-Path $PrivateStateDir 'runtime-hosts.txt'
+$LegacyRuntime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'
 $RuntimeCtrld=Join-Path $Runtime 'ctrld'
 $RuntimeConfig=Join-Path $RuntimeCtrld 'ctrld.toml'
 $StatePath=Join-Path $Runtime 'state.json'
@@ -234,11 +237,56 @@ function Rollback($s){
  Remove-Item -LiteralPath $StatePath -Force -ErrorAction SilentlyContinue
 }
 
+function Assert-PrivilegedHostListCustody {
+    # The parent permits user-owned UserConfig. Only the SYSTEM-created
+    # PrivilegedState child may hold generated, elevated-only hostlist data.
+    $custodyPaths=@($RuntimeOwnerRoot,$PrivateStateDir,$Runtime)
+    if(Test-Path -LiteralPath $RuntimeCtrld){$custodyPaths+=,$RuntimeCtrld}
+    foreach($path in $custodyPaths){
+        $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if(-not $item.PSIsContainer -or
+           ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            throw 'PRIVILEGED_HOSTLIST_PARENT_REDIRECTED'
+        }
+        $acl=Get-Acl -LiteralPath $path -ErrorAction Stop
+        $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier])
+        if((-not $owner.IsWellKnown([Security.Principal.WellKnownSidType]::LocalSystemSid)) -and
+           (-not $owner.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid))){
+            throw 'PRIVILEGED_HOSTLIST_OWNER_UNTRUSTED'
+        }
+        $forbidden=([Security.AccessControl.FileSystemRights]::Delete -bor
+            [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [Security.AccessControl.FileSystemRights]::TakeOwnership)
+        if($path -ne $RuntimeOwnerRoot){
+            $forbidden=$forbidden -bor [Security.AccessControl.FileSystemRights]::Write
+        }
+        foreach($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+            if($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+               ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)){
+                continue
+            }
+            $sid=[Security.Principal.SecurityIdentifier]$ace.IdentityReference
+            if($sid.IsWellKnown([Security.Principal.WellKnownSidType]::LocalSystemSid) -or
+               $sid.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid)){
+                continue
+            }
+            if($ace.FileSystemRights -band $forbidden){
+                throw 'PRIVILEGED_HOSTLIST_UNTRUSTED_MUTATION'
+            }
+        }
+    }
+}
+
 if(-not(Test-Admin)){
  $p=Start-Process pwsh.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath) -PassThru -Wait
  exit $p.ExitCode
 }
 
+if(Test-Path -LiteralPath $LegacyRuntime){
+    throw 'LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED'
+}
+Assert-PrivilegedHostListCustody
 New-Item -ItemType Directory -Force -Path $Runtime,(Join-Path $Root 'evidence')|Out-Null
 $files=@{
  'ctrld.exe'=$Ctrld
