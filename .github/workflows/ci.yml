@@ -182,6 +182,12 @@ jobs:
           $ErrorActionPreference='Stop'
           dotnet run --project tests/service_curl_native/ServiceCurlNative.csproj --configuration Release
           if($LASTEXITCODE -ne 0){throw 'OS_PINNED_SERVICE_CURL_NATIVE_FAILED'}
+      - name: Verify privileged updater staging custody on disposable hosted Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet run --project tests/service_custody_native/ServiceCustodyNative.csproj --configuration Release
+          if($LASTEXITCODE -ne 0){throw 'SERVICE_CUSTODY_NATIVE_NEGATIVE_FAILED'}
       - name: Build GUI
         run: dotnet build windows/gui/DirectInternetMethod.csproj -c Release --nologo
       - name: Verify bounded GUI curl probe with native Windows security fixtures
