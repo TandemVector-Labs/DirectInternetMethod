@@ -176,6 +176,12 @@ jobs:
           if($bad.Count){$bad | Format-List | Out-String | Write-Error}
       - name: Build service
         run: dotnet build windows/service/DirectInternetMethod.Service.csproj -c Release --nologo
+      - name: Verify OS-pinned service curl against PATH decoy on disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet run --project tests/service_curl_native/ServiceCurlNative.csproj --configuration Release
+          if($LASTEXITCODE -ne 0){throw 'OS_PINNED_SERVICE_CURL_NATIVE_FAILED'}
       - name: Build GUI
         run: dotnet build windows/gui/DirectInternetMethod.csproj -c Release --nologo
       - name: Restore pinned PowerShell runtime
