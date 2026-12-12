@@ -54,7 +54,7 @@ try
     Environment.SetEnvironmentVariable("PATH", decoy + Path.PathSeparator + oldPath);
     Environment.SetEnvironmentVariable("NO_PROXY", "127.0.0.1,localhost");
 
-    var assembly = Assembly.LoadFrom(Path.GetFullPath(service));
+    var assembly = Assembly.Load("DirectInternetMethod.Service");
     var type = assembly.GetType("DirectInternetMethod.Service.Program", throwOnError: true)
         ?? throw new InvalidOperationException("R062_SERVICE_TYPE_NOT_FOUND");
     var method = type.GetMethod("DownloadWithSystemCurlAsync",
