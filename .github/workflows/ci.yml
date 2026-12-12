@@ -62,6 +62,9 @@ jobs:
           python3 tests/release_metadata_audit.py
           python3 tests/release_publication_negative_regression.py
           python3 tests/unsigned_public_release_contract.py --fixtures
+          python3 tests/hosted_release_tools.py --selftest
+          python3 tests/unsigned_public_release_contract_153.py --fixtures
+          python3 tests/unsigned_public_release_contract_154.py --fixtures
           python3 tests/rejected_component_audit.py
       - name: Isolated real-kernel nftables contract
         shell: bash
@@ -214,6 +217,9 @@ jobs:
           python tests/rejected_component_audit.py
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
           python tests/unsigned_public_release_contract.py --fixtures
+          python tests/hosted_release_tools.py --selftest
+          python tests/unsigned_public_release_contract_153.py --fixtures
+          python tests/unsigned_public_release_contract_154.py --fixtures
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
 
       - name: Verify raw Linux proof negative fixtures for v1.5.3 tag

@@ -4,6 +4,7 @@
 No installer execution, installed-host mutation, Windows signing mandate, or security bypass.
 """
 from __future__ import annotations
+from hosted_release_tools import run_hosted_tool
 import argparse,datetime,hashlib,json,os,pathlib,re,subprocess,sys,tempfile,zipfile
 
 REPO="GOD13emad/DirectInternetMethod"
@@ -47,7 +48,7 @@ def file_sha(path):
   for chunk in iter(lambda:f.read(1048576),b""):h.update(chunk)
  return h.hexdigest().upper()
 def cmd(*args,timeout=150):
- r=subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+ r=run_hosted_tool(args,timeout=timeout)
  must(r.returncode==0,"COMMAND_FAILED:"+str(args[:3])+":"+r.stderr[-350:])
  return r.stdout.strip()
 def gh_api(endpoint):return json.loads(cmd("gh","api",endpoint,timeout=30))
