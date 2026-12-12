@@ -23,6 +23,34 @@ var root = Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,
 Directory.CreateDirectory(root);
 try
 {
+    var runtimeProperty = program.GetProperty("RuntimeDir",
+        BindingFlags.Static | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("TRUSTED_RUNTIME_ROOT_MISSING");
+    string runtimeRoot() => runtimeProperty.GetValue(null) as string
+        ?? throw new InvalidOperationException("TRUSTED_RUNTIME_ROOT_NULL");
+    var expectedRuntime = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "DirectInternetMethod");
+    var observed = runtimeRoot();
+    if (!string.Equals(Path.GetFullPath(observed), Path.GetFullPath(expectedRuntime),
+            StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException("KNOWNFOLDER_RUNTIME_PARITY_FAILED");
+    // Poison only this fixture process's environment, never OS settings.
+    // SHGetKnownFolderPath must remain anchored to the OS-owned known folder.
+    var oldProgramData = Environment.GetEnvironmentVariable("ProgramData");
+    var oldAllUsers = Environment.GetEnvironmentVariable("ALLUSERSPROFILE");
+    try
+    {
+        Environment.SetEnvironmentVariable("ProgramData", root);
+        Environment.SetEnvironmentVariable("ALLUSERSPROFILE", root);
+        if (!string.Equals(runtimeRoot(), observed, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("PROCESS_ENV_REDIRECTED_KNOWNFOLDER");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("ProgramData", oldProgramData);
+        Environment.SetEnvironmentVariable("ALLUSERSPROFILE", oldAllUsers);
+    }
     // The runner's writable temporary tree must never be accepted as a
     // privileged executable directory. Uses no service, UAC or owner state.
     bool refused = false;
@@ -64,6 +92,8 @@ try
         Host = "github-hosted-only",
         WritableTempDenied = true,
         PinnedFileRejectsOverwrite = true,
+        ProgramDataKnownFolderParity = true,
+        EnvPoisonResistant = true,
         ServiceStarted = false,
         InstallerExecuted = false,
         OwnerHostModified = false

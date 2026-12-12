@@ -126,9 +126,38 @@ internal static class Program
         }
     }
 
+    // Windows Shell known-folder API is authoritative for the all-users data
+    // root. Do not resolve a privileged executable stage from process env vars.
+    // Official FOLDERID_ProgramData: {62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}.
+    static readonly Guid ProgramDataFolderId =
+        new("62AB5D82-FDC1-4DC3-A9DD-070D1D495D97");
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    static extern int SHGetKnownFolderPath(
+        ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    static string TrustedProgramDataDirectory()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Windows ProgramData is required.");
+        var folder = ProgramDataFolderId;
+        var hr = SHGetKnownFolderPath(ref folder, 0, IntPtr.Zero, out var pointer);
+        if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+        try
+        {
+            var raw = Marshal.PtrToStringUni(pointer);
+            if (string.IsNullOrWhiteSpace(raw) || !Path.IsPathFullyQualified(raw))
+                throw new CryptographicException("Windows ProgramData known folder is unavailable.");
+            return Path.GetFullPath(raw);
+        }
+        finally
+        {
+            if (pointer != IntPtr.Zero) Marshal.FreeCoTaskMem(pointer);
+        }
+    }
+
     static string RuntimeDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "DirectInternetMethod");
+        TrustedProgramDataDirectory(), "DirectInternetMethod");
 
     static string LogPath => Path.Combine(RuntimeDir, "service.log");
     static string ActionStatusPath => Path.Combine(RuntimeDir, "action-status.json");
