@@ -7,8 +7,9 @@ are NEVER modified. Root can restore DNS without ChatGPT or GUI connectivity.
 """
 from __future__ import annotations
 import argparse, fcntl, ipaddress, json, os, pathlib, re, shutil, socket
-import subprocess, sys, tempfile, time, uuid
+import subprocess, sys, tempfile, time, uuid, stat
 from contextlib import contextmanager
+from types import MappingProxyType
 
 STATE_DIR=pathlib.Path("/run/directinternetmethod-selective")
 STATE_FILE=STATE_DIR/"session.json"
@@ -28,9 +29,37 @@ UNIT_RE=re.compile(r"^dim-sdns-(?:dns|watch)-[0-9]{1,10}-[0-9a-f]{10}\.service$"
 TIMER_RE=re.compile(r"^dim-sdns-backstop-[0-9]{1,10}-[0-9a-f]{10}\.timer$")
 BACKSTOP_INTERVAL=40
 LINE_RE=re.compile(r"^Link \d+ \(([A-Za-z0-9_.:-]+)\):(?: (.*))?$")
+# DNS search and routing domains can include ~. but are never CLI options.
+DOMAIN_RE=re.compile(r"(?:~\.|~?[A-Za-z0-9_][A-Za-z0-9_.-]{0,118})")
+TRUSTED_SYSTEM_BINARIES=MappingProxyType({
+    "resolvectl":"/usr/bin/resolvectl",
+    "tailscale":"/usr/bin/tailscale",
+    "dig":"/usr/bin/dig",
+    "curl":"/usr/bin/curl",
+    "ip":"/usr/bin/ip",
+    "ss":"/usr/bin/ss",
+    "systemctl":"/usr/bin/systemctl",
+    "systemd-run":"/usr/bin/systemd-run",
+})
+def safe_domains(domains):
+    return isinstance(domains,list) and all(
+        type(item) is str and 0<len(item)<120 and
+        bool(DOMAIN_RE.fullmatch(item)) and ".." not in item
+        for item in domains)
 
 def call(*args, timeout=9, ok=True):
-    p=subprocess.run(args, text=True, capture_output=True, timeout=timeout)
+    # This helper executes as root in service/rollback paths. The caller's
+    # PATH must not choose an executable, even when arguments use argv form.
+    tool=TRUSTED_SYSTEM_BINARIES.get(args[0]) if args and type(args[0]) is str else None
+    if tool is None:
+        raise RuntimeError("CMD_EXECUTABLE_NOT_TRUSTED")
+    try:
+        info=os.lstat(tool)
+    except OSError as error:
+        raise RuntimeError("CMD_TRUSTED_EXECUTABLE_MISSING") from error
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022:
+        raise RuntimeError("CMD_TRUSTED_EXECUTABLE_UNSAFE")
+    p=subprocess.run((tool,*args[1:]), text=True, capture_output=True, timeout=timeout)
     if ok and p.returncode:
         raise RuntimeError("CMD_FAILED:"+str(args[:3])+":"+str(p.returncode)+":"+p.stderr[-140:])
     return p
@@ -85,7 +114,7 @@ def validate_state(state):
     need(base.get("dns") and isinstance(base["dns"],list) and
          len(base["dns"])==1 and isinstance(base["dns"][0],str) and
          ipaddress.ip_address(base["dns"][0]).version==4,"BASE_DNS_INVALID")
-    need(isinstance(base.get("domains"),list) and all(isinstance(x,str) and len(x)<120 for x in base["domains"]),"BASE_DOMAINS_INVALID")
+    need(safe_domains(base.get("domains")),"BASE_DOMAINS_INVALID")
     need(base.get("defaultRoute") is True,"BASE_DEFAULT_ROUTE_INVALID")
     need(state.get("configPath")==str(CONF),"STATE_CONFIG_PATH")
     need(bool(re.fullmatch("[0-9a-f]{64}",state.get("tailscaleDnsSha",""))),
@@ -116,7 +145,7 @@ def original_baseline(iface):
     addr=ipaddress.ip_address(data["dns"][0])
     need(addr.version==4 and not addr.is_loopback and not addr.is_multicast,
          "BASE_DNS_NOT_SAFE_IPV4")
-    need(all(len(x)<255 for x in data["domains"]),
+    need(safe_domains(data["domains"]),
          "BASE_DOMAIN_SET_INVALID")
     return data
 
@@ -198,10 +227,9 @@ def google_http204():
     return p.returncode==0 and p.stdout.strip()=="204"
 
 def change_link(iface, dns, domains, defaultroute):
+    need(isinstance(iface,str) and bool(IFACE_RE.fullmatch(iface)),"UNSAFE_IFACE")
     need(dns and all(isinstance(x,str) and len(x)<120 for x in dns),"UNSAFE_DNS_ARGS")
-    need(isinstance(domains,list) and
-         all(isinstance(x,str) and len(x)<120 for x in domains),
-         "UNSAFE_DOMAIN_ARGS")
+    need(safe_domains(domains),"UNSAFE_DOMAIN_ARGS")
     call("resolvectl","dns",iface,*dns)
     # Empty baseline domain lists are already empty in the active
     # session; never invent route-only or search domains.
