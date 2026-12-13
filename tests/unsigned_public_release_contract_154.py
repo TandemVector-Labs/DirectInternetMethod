@@ -6,6 +6,7 @@
 and immutable hosted evidence; do not run installers or modify OS policy.
 """
 from __future__ import annotations
+from hosted_release_tools import run_hosted_tool
 import argparse,copy,datetime,hashlib,json,os,pathlib,re,subprocess,sys,tempfile,zipfile
 
 REPO="GOD13emad/DirectInternetMethod"
@@ -86,7 +87,7 @@ def sha_file(p):
   for b in iter(lambda:f.read(1048576),b""):h.update(b)
  return h.hexdigest().upper()
 def command(*args,timeout=180):
- p=subprocess.run(args,text=True,capture_output=True,timeout=timeout)
+ p=run_hosted_tool(args,timeout=timeout)
  must(p.returncode==0,"COMMAND_"+str(args[0])+":"+p.stderr[-130:])
  return p.stdout.strip()
 def api(endpoint):

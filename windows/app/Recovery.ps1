@@ -4,7 +4,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 
 $Root=Split-Path $PSScriptRoot -Parent
-$Runtime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$RuntimeOwnerRoot=Join-Path $env:ProgramData 'DirectInternetMethod'
+$PrivateStateDir=Join-Path $RuntimeOwnerRoot 'PrivilegedState'
+$LegacyRuntime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'
 $StatePath=Join-Path $Runtime 'state.json'
 $RuntimeCtrld=Join-Path $Runtime 'ctrld'
 $RuntimeConfig=Join-Path $RuntimeCtrld 'ctrld.toml'
@@ -33,6 +36,23 @@ function Same-Path([string]$A,[string]$B){
   [string]::Equals($aa,$bb,[StringComparison]::OrdinalIgnoreCase)
  }catch{$false}
 }
+function Test-UlaRemovalEvidence(
+    [bool]$StateOwned,
+    [int]$RuleCount,
+    [int]$CtrldCount,
+    [int]$WinwsCount,
+    [int]$DriverCount,
+    [bool]$PrivateRuntimeExists
+){
+    # A matching ULA address and SkipAsSource bit are NOT proof of ownership.
+    # With no owned state, require an exact owned NRPT rule AND a separate
+    # product-owned process, driver or protected runtime artifact.
+    if($StateOwned){return $true}
+    if($RuleCount -le 0){return $false}
+    return ($CtrldCount -gt 0 -or $WinwsCount -gt 0 -or
+            $DriverCount -gt 0 -or $PrivateRuntimeExists)
+}
+
 function Get-OwnedDrivers{
  @(Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue|Where-Object{$_.Name -match '^WinDivert' -and $_.PathName -and $_.PathName.Contains($Root,[StringComparison]::OrdinalIgnoreCase)})
 }
@@ -40,6 +60,51 @@ function Get-OwnedDrivers{
 if(-not(IsAdmin)){
  $p=Start-Process pwsh.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath) -Wait -PassThru
  exit $p.ExitCode
+}
+
+function Assert-PrivateDnsRuntimeCustody {
+    $paths=@($RuntimeOwnerRoot,$PrivateStateDir,$Runtime)
+    if(Test-Path -LiteralPath $RuntimeCtrld){$paths+=,$RuntimeCtrld}
+    foreach($path in $paths){
+        $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            throw 'DNS_PRIVATE_RUNTIME_REDIRECTED'
+        }
+        $acl=Get-Acl -LiteralPath $path -ErrorAction Stop
+        $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier])
+        if((-not $owner.IsWellKnown([Security.Principal.WellKnownSidType]::LocalSystemSid)) -and
+           (-not $owner.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid))){
+            throw 'DNS_PRIVATE_RUNTIME_OWNER_UNTRUSTED'
+        }
+        $forbidden=([Security.AccessControl.FileSystemRights]::Delete -bor
+            [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [Security.AccessControl.FileSystemRights]::TakeOwnership)
+        if($path -ne $RuntimeOwnerRoot){
+            $forbidden=$forbidden -bor [Security.AccessControl.FileSystemRights]::Write
+        }
+        foreach($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+            if($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+               ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)){
+                continue
+            }
+            $sid=[Security.Principal.SecurityIdentifier]$ace.IdentityReference
+            if($sid.IsWellKnown([Security.Principal.WellKnownSidType]::LocalSystemSid) -or
+               $sid.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid)){
+                continue
+            }
+            if($ace.FileSystemRights -band $forbidden){throw 'DNS_PRIVATE_RUNTIME_UNTRUSTED_MUTATION'}
+        }
+    }
+}
+
+Assert-PrivateDnsRuntimeCustody
+
+# Legacy presence alone must never block cleanup of verified private state.
+# Without a private state file, do not claim legacy ownership or mutate the network.
+if((Test-Path -LiteralPath $LegacyRuntime) -and
+   -not(Test-Path -LiteralPath $StatePath -PathType Leaf)){
+    throw 'LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED'
 }
 
 function Safe-Contains($Value,[string]$Needle){
@@ -90,7 +155,20 @@ if($ulaCandidates.Count -eq 1){
  if([int]$u.PrefixLength -ne 128 -or -not [bool]$u.SkipAsSource){throw 'ULA_OWNERSHIP_MISMATCH'}
  $ownedUla=$true
 }
-$corroborated=($stateOwned -or $ownedRules.Count -gt 0 -or $ownedCtrld.Count -gt 0 -or $ownedWinws.Count -gt 0 -or $ownedDrivers.Count -gt 0 -or $runtimeExists -or $ownedUla)
+$ownedTrace=[bool]($stateOwned -or $ownedRules.Count -gt 0 -or
+    $ownedCtrld.Count -gt 0 -or $ownedWinws.Count -gt 0 -or
+    $ownedDrivers.Count -gt 0 -or $runtimeExists)
+if(-not $ownedTrace){
+    if($ownedUla){throw 'RECOVERY_ORPHAN_ULA_OWNER_UNVERIFIED'}
+    Write-Host 'Recovery PASS_NO_OWNED_RESOURCES. Network state unchanged.'
+    return
+}
+$canRemoveOwnedUla=Test-UlaRemovalEvidence $stateOwned $ownedRules.Count `
+    $ownedCtrld.Count $ownedWinws.Count $ownedDrivers.Count $runtimeExists
+# Fail BEFORE any network/service side effects if an address can be foreign.
+if($ownedUla -and -not $canRemoveOwnedUla){
+    throw 'RECOVERY_ULA_OWNER_EVIDENCE_INSUFFICIENT'
+}
 
 foreach($r in $ownedRules){Remove-DnsClientNrptRule -Name $r.Name -Force -ErrorAction SilentlyContinue}
 Clear-DnsClientCache -ErrorAction SilentlyContinue
@@ -101,7 +179,7 @@ Remove-Item -LiteralPath $CtrldSock -Force -ErrorAction SilentlyContinue
 foreach($d in $ownedDrivers){& sc.exe stop $d.Name|Out-Null;Start-Sleep -Milliseconds 100;& sc.exe delete $d.Name|Out-Null}
 Start-Sleep -Milliseconds 300
 
-if($ownedUla){
+if($ownedUla -and $canRemoveOwnedUla){
  Remove-NetIPAddress -InterfaceIndex $LoopbackIndex -IPAddress $Ula -AddressFamily IPv6 -Confirm:$false -ErrorAction Stop
 }
 Remove-Item -LiteralPath $RuntimeCtrld -Recurse -Force -ErrorAction SilentlyContinue

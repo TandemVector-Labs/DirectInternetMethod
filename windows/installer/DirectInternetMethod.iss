@@ -255,7 +255,7 @@ var
   Params: String;
 begin
   CtrldExe := ExpandConstant('{commonpf}\DirectInternetMethod\Privileged\bin\ctrld\ctrld.exe');
-  CtrldConfig := ExpandConstant('{commonappdata}\DirectDnsDpiHarness\ctrld\ctrld.toml');
+  CtrldConfig := ExpandConstant('{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\ctrld\ctrld.toml');
   BinPath := '\"' + CtrldExe + '\" run -s -c \"' + CtrldConfig + '\"';
 
   if CtrldServiceExists() and (not CtrldServiceOwned()) then
@@ -319,11 +319,87 @@ begin
     RaiseException('Unable to start Direct Internet Method service. sc.exe exit=' + IntToStr(ResultCode));
 end;
 
+// Version monotonicity is checked BEFORE stopping either native service.
+// A source-only v1.5.4 candidate must never overwrite a signed/unsigned,
+// already-installed v1.5.7 service or its associated uninstaller state.
+function DIMBlockUnsafeInstallerVersion(): String;
+var
+  CandidateVersion: Int64;
+  ExistingVersion: Int64;
+  ServiceFile: String;
+  Key: String;
+  DisplayVersion: String;
+begin
+  Result := '';
+  if not StrToVersion('{#MyAppVersion}.0', CandidateVersion) then
+  begin
+    Result := 'Installer version metadata is invalid; refusing installation.';
+    exit;
+  end;
+
+  // Fixed OS Program Files path, not InstallLocation or user PATH.
+  ServiceFile := ExpandConstant('{commonpf}\DirectInternetMethod\Privileged\app\DirectInternetMethod.Service.exe');
+  if FileExists(ServiceFile) then
+  begin
+    if not GetPackedVersion(ServiceFile, ExistingVersion) then
+    begin
+      Result := 'Installed privileged service version cannot be verified; refusing overwrite.';
+      exit;
+    end;
+    if ComparePackedVersion(ExistingVersion, CandidateVersion) > 0 then
+    begin
+      Result := 'Newer Direct Internet Method privileged service is already installed. Downgrade refused.';
+      exit;
+    end;
+  end
+  else if ServiceExists() then
+  begin
+    Result := 'Installed privileged service is registered but its expected executable is unavailable.';
+    exit;
+  end;
+
+  // The actual Inno Setup AppId registration, not a caller-supplied path.
+  Key := 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B5388E8B-9AF3-41F4-87E2-01C9601A36CB}_is1';
+  if RegKeyExists(HKLM, Key) then
+  begin
+    if not RegQueryStringValue(HKLM, Key, 'DisplayVersion', DisplayVersion) then
+    begin
+      Result := 'Existing Direct Internet Method version registry evidence is missing.';
+      exit;
+    end;
+    DisplayVersion := Trim(DisplayVersion);
+    // Inno DisplayVersion may contain either three or four components.
+    if not StrToVersion(DisplayVersion, ExistingVersion) then
+    begin
+      if not StrToVersion(DisplayVersion + '.0', ExistingVersion) then
+      begin
+        Result := 'Existing Direct Internet Method version cannot be parsed; refusing overwrite.';
+        exit;
+      end;
+    end;
+    if ComparePackedVersion(ExistingVersion, CandidateVersion) > 0 then
+    begin
+      Result := 'A newer registered Direct Internet Method version is installed. Downgrade refused.';
+      exit;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   StatePath: String;
+  LegacyRuntime: String;
 begin
-  StatePath := ExpandConstant('{commonappdata}\DirectDnsDpiHarness\state.json');
+  Result := DIMBlockUnsafeInstallerVersion();
+  if Result <> '' then
+    exit;
+  StatePath := ExpandConstant('{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\state.json');
+  LegacyRuntime := ExpandConstant('{commonappdata}\DirectDnsDpiHarness');
+  if DirExists(LegacyRuntime) then
+  begin
+    Result := 'Legacy DNS runtime exists. Owner reconciliation required before upgrade; no automatic delete or ACL reset.';
+    exit;
+  end;
   if DIMExistingAppPathConflicts() then
   begin
     Result := 'Existing Direct Internet Method installation is registered in a different location, or a previous unregistered program copy exists. Side-by-side installation refused.';
@@ -348,7 +424,7 @@ procedure CompletePendingDirectUpdate();
 var
   PendingPath: String;
 begin
-  PendingPath := ExpandConstant('{commonappdata}\DirectInternetMethod\pending-update.json');
+  PendingPath := ExpandConstant('{commonappdata}\DirectInternetMethod\PrivilegedState\pending-update.json');
   // Do not report an update as completed or delete SHA/provenance while Setup
   // is still running. Only the installed service, after restart, may verify
   // the exact staged installer hash and then close its one pending slot.
@@ -372,9 +448,17 @@ var
   ScriptPath: String;
   PwshPath: String;
   StatePath: String;
+  LegacyRuntime: String;
   Args: String;
 begin
-  StatePath := ExpandConstant('{commonappdata}\DirectDnsDpiHarness\state.json');
+  LegacyRuntime := ExpandConstant('{commonappdata}\DirectDnsDpiHarness');
+  if DirExists(LegacyRuntime) then
+  begin
+    MsgBox('Legacy DNS runtime requires owner reconciliation. Uninstall cancelled; no network or data change.', mbError, MB_OK);
+    Result := False;
+    exit;
+  end;
+  StatePath := ExpandConstant('{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\state.json');
   if FileExists(StatePath) then
   begin
     ScriptPath := ExpandConstant('{commonpf}\DirectInternetMethod\Privileged\app\Recovery.ps1');

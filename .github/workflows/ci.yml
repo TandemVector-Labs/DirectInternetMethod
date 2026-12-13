@@ -60,8 +60,13 @@ jobs:
           python3 tests/adult_coverage_data_audit.py
           python3 tests/router_gateway_contract_audit.py
           python3 tests/release_metadata_audit.py
+          python3 tests/r061_windows_service_curl_contract.py
+          python3 tests/r063_windows_status_argv_contract.py
           python3 tests/release_publication_negative_regression.py
           python3 tests/unsigned_public_release_contract.py --fixtures
+          python3 tests/hosted_release_tools.py --selftest
+          python3 tests/unsigned_public_release_contract_153.py --fixtures
+          python3 tests/unsigned_public_release_contract_154.py --fixtures
           python3 tests/rejected_component_audit.py
       - name: Isolated real-kernel nftables contract
         shell: bash
@@ -85,7 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import hashlib,json,pathlib,zipfile
+          import hashlib,json,pathlib,zipfile,os,urllib.request
           recorded=json.loads(pathlib.Path("RELEASE.json").read_text(encoding="utf-8"))
           old=recorded["platforms"]["linux"]
           # RELEASE.json pins the R467 unpublished new candidate artifact;
@@ -96,9 +101,72 @@ jobs:
           assert p.is_file(), "NEW_CANDIDATE_ARCHIVE_MISSING"
           actual=hashlib.sha256(p.read_bytes()).hexdigest().upper()
           expected="4784FCD44ED3D1B40103BCA140B2C0066784F794D07C3AE1F525334766A553C7"
-          assert actual==expected, f"NEW_LINUX_CANDIDATE_SHA_MISMATCH {actual} != {expected}"
-          assert p.stat().st_size==8270220, "NEW_LINUX_CANDIDATE_BYTES_WRONG"
-          assert actual==old["sha256"].upper(), "R467_CANDIDATE_SOURCE_DIGEST_MISMATCH"
+
+          def verify_historical_public_asset(old,expected):
+            # The personal-origin v1.5.4 was published; the organizational
+            # RELEASE.json is a distinct UNPUBLISHED candidate. No promotion.
+            release_url="https://api.github.com/repos/GOD13emad/DirectInternetMethod/releases/tags/v1.5.4"
+            request=urllib.request.Request(release_url,headers={
+              "Accept":"application/vnd.github+json",
+              "User-Agent":"DIM-source-provenance"})
+            with urllib.request.urlopen(request,timeout=20) as response:
+              assert response.status==200 and response.geturl()==release_url,"HISTORIC_RELEASE_METADATA_REDIRECTED"
+              payload=response.read(262145)
+            assert len(payload)<=262144,"HISTORIC_RELEASE_METADATA_TOO_LARGE"
+            release=json.loads(payload)
+            assert release["id"]==412071526 and release["tag_name"]=="v1.5.4","HISTORIC_RELEASE_ID_MISMATCH"
+            assert release["target_commitish"]=="51009372e3c2d069d7016b97773f35ee5e1e0631","HISTORIC_RELEASE_SOURCE_CHANGED"
+            assert release["draft"] is False and release["prerelease"] is False,"HISTORIC_RELEASE_NOT_PUBLIC"
+            asset_name="DirectInternetMethod_1.5.4_Linux_x86_64.zip"
+            assets=[a for a in release.get("assets",[]) if a.get("name")==asset_name]
+            assert len(assets)==1,"HISTORIC_RELEASE_LINUX_ASSET_COUNT"
+            asset=assets[0]
+            asset_url="https://github.com/GOD13emad/DirectInternetMethod/releases/download/v1.5.4/"+asset_name
+            assert asset["browser_download_url"]==asset_url and asset["state"]=="uploaded","HISTORIC_RELEASE_ASSET_IDENTITY"
+            assert asset["size"]==old["bytes"]==8270220 and asset["digest"].lower()=="sha256:"+expected.lower(),"HISTORIC_RELEASE_ASSET_DIGEST"
+            request=urllib.request.Request(asset_url,headers={"User-Agent":"DIM-source-provenance"})
+            verified=hashlib.sha256()
+            size=0
+            with urllib.request.urlopen(request,timeout=60) as response:
+              assert response.status==200 and response.geturl().startswith("https://"),"HISTORIC_ASSET_UNTRUSTED_REDIRECT"
+              while chunk:=response.read(1048576):
+                size+=len(chunk)
+                assert size<=old["bytes"],"HISTORIC_ASSET_OVERFLOW"
+                verified.update(chunk)
+            assert size==old["bytes"] and verified.hexdigest().upper()==expected,"HISTORIC_ASSET_RAW_SHA_MISMATCH"
+            print("PASS_PERSONAL_ORIGIN_HISTORIC_RELEASE_ASSET_SHA",expected)
+          # Source-only PRs and ephemeral feature/hotfix branch pushes produce a
+          # new archive by design. Still verify every ZIP manifest entry/digest,
+          # but keep the immutable historic release SHA strictly required for
+          # protected-main pushes, tags, dispatch and every nonpreview context.
+          def source_only(event,ref):
+            return event=="pull_request" or (
+              event=="push" and ref.startswith(
+                ("refs/heads/feature/","refs/heads/hotfix/")))
+          for event,ref,allowed in (
+            ("pull_request","refs/pull/8/merge",True),
+            ("push","refs/heads/feature/security",True),
+            ("push","refs/heads/hotfix/security",True),
+            ("push","refs/heads/main",False),
+            ("push","refs/tags/v1.5.4",False),
+            ("workflow_dispatch","refs/heads/main",False),
+            ("workflow_dispatch","refs/heads/feature/preview",False),
+            ("push","refs/heads/feature",False),
+            ("repository_dispatch","refs/heads/feature/test",False),
+          ):
+            assert source_only(event,ref)==allowed, "SOURCE_RELEASE_CONTEXT_POLICY_REGRESSION"
+          event=os.environ.get("GITHUB_EVENT_NAME","")
+          ref=os.environ.get("GITHUB_REF","")
+          source_preview=source_only(event,ref)
+          main_source=event=="push" and ref=="refs/heads/main"
+          # A new protected-main source archive CANNOT equal the older published
+          # v1.5.4 ZIP. Verify the newly built archive internally (below) AND
+          # re-download/hash the exact immutable-SHA historical public asset.
+          # Tag and workflow_dispatch still demand byte-for-byte old SHA.
+          if not (source_preview or main_source):
+            assert actual==expected, f"NEW_LINUX_CANDIDATE_SHA_MISMATCH {actual} != {expected}"
+            assert p.stat().st_size==8270220, "NEW_LINUX_CANDIDATE_BYTES_WRONG"
+            assert actual==old["sha256"].upper(), "R467_CANDIDATE_SOURCE_DIGEST_MISMATCH"
           with zipfile.ZipFile(p) as z:
             assert z.testzip() is None and len(z.namelist())==24
             meta_name=next(x for x in z.namelist() if x.endswith("PACKAGE_MANIFEST.json"))
@@ -109,7 +177,18 @@ jobs:
               data=z.read(prefix+row["file"])
               assert len(data)==row["bytes"]
               assert hashlib.sha256(data).hexdigest().upper()==row["sha256"]
-          print("PASS R486 VERSIONED DOTNET10 LINUX CANDIDATE, V152 PUBLIC HISTORICAL UNCHANGED", actual)
+          # PR qualification exercises the identical historical-asset contract
+          # required on protected-main source pushes; ephemeral branch pushes
+          # only check new source ZIP integrity and retain the old manifest pin.
+          if main_source or event=="pull_request":
+            verify_historical_public_asset(old,expected)
+          acceptance=("SOURCE_PREVIEW_ZIP_INTEGRITY_PLUS_HISTORIC_ASSET_SHA"
+                      if event=="pull_request" else
+                      "MAIN_SOURCE_ZIP_INTEGRITY_PLUS_HISTORIC_ASSET_SHA"
+                      if main_source else
+                      "SOURCE_BRANCH_ZIP_INTEGRITY_ONLY"
+                      if source_preview else "PINNED_RELEASE_CANDIDATE_SHA")
+          print("PASS R486",acceptance,actual)
           PY
       - name: Validate shell syntax inside built archive
         shell: bash
@@ -174,10 +253,34 @@ jobs:
             if($errors){$bad += $errors}
           }
           if($bad.Count){$bad | Format-List | Out-String | Write-Error}
+      - name: Compile and execute Inno 6 negative preinstall guards on disposable hosted Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          pwsh -NoLogo -NoProfile -File tests/windows_inno_source_compile.ps1
+          if($LASTEXITCODE -ne 0){throw 'HOSTED_INNO6_PASCAL_SOURCE_COMPILE_FAILED'}
       - name: Build service
         run: dotnet build windows/service/DirectInternetMethod.Service.csproj -c Release --nologo
+      - name: Verify OS-pinned service curl against PATH decoy on disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet run --project tests/service_curl_native/ServiceCurlNative.csproj --configuration Release
+          if($LASTEXITCODE -ne 0){throw 'OS_PINNED_SERVICE_CURL_NATIVE_FAILED'}
+      - name: Verify privileged updater staging custody on disposable hosted Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet run --project tests/service_custody_native/ServiceCustodyNative.csproj --configuration Release
+          if($LASTEXITCODE -ne 0){throw 'SERVICE_CUSTODY_NATIVE_NEGATIVE_FAILED'}
       - name: Build GUI
         run: dotnet build windows/gui/DirectInternetMethod.csproj -c Release --nologo
+      - name: Verify bounded GUI curl probe with native Windows security fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet run --project tests/probe_process_security/ProbeProcessSecurity.csproj --configuration Release
+          if($LASTEXITCODE -ne 0){throw 'WINDOWS_GUI_PROBE_OWNED_CURL_REGRESSION'}
       - name: Restore pinned PowerShell runtime
         shell: pwsh
         run: pwsh.exe -NoProfile -ExecutionPolicy Bypass -File tests/prepare_powershell_runtime.ps1
@@ -207,6 +310,10 @@ jobs:
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
           python tests/windows_contract_audit.py
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
+          python tests/r061_windows_service_curl_contract.py
+          if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
+          python tests/r063_windows_status_argv_contract.py
+          if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
           python tests/adult_coverage_data_audit.py
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
           python tests/router_gateway_contract_audit.py
@@ -214,6 +321,12 @@ jobs:
           python tests/rejected_component_audit.py
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
           python tests/unsigned_public_release_contract.py --fixtures
+          if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
+          python tests/hosted_release_tools.py --selftest
+          if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
+          python tests/unsigned_public_release_contract_153.py --fixtures
+          if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
+          python tests/unsigned_public_release_contract_154.py --fixtures
           if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
 
       - name: Verify raw Linux proof negative fixtures for v1.5.3 tag
