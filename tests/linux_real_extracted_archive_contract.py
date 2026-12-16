@@ -16,11 +16,19 @@ import tempfile
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-ARCHIVE = (
-    pathlib.Path(sys.argv[1]).resolve()
-    if len(sys.argv) == 2
-    else ROOT / "delivery/DirectInternetMethod_1.5.4_Linux_x86_64.zip"
-)
+EXPECTED_ARCHIVE = ROOT / "delivery/DirectInternetMethod_1.5.4_Linux_x86_64.zip"
+
+def trusted_archive_path(argv):
+    # CI builds exactly one named versioned source archive. A caller may
+    # assert that identity, but must not choose a foreign ZIP to extract.
+    if len(argv) not in (1,2) or (len(argv)==2 and argv[1] not in (
+        str(EXPECTED_ARCHIVE),
+        "delivery/DirectInternetMethod_1.5.4_Linux_x86_64.zip",
+    )):
+        raise ValueError("REAL_ARCHIVE_SOURCE_NOT_CANONICAL")
+    return EXPECTED_ARCHIVE
+
+ARCHIVE = trusted_archive_path(sys.argv)
 PACKAGE = "DirectInternetMethod_1.5.4_Linux_x86_64"
 
 
