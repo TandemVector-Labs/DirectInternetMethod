@@ -372,6 +372,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           $ErrorActionPreference='Stop'
           if($env:GITHUB_REF -eq 'refs/tags/v1.5.4'){
