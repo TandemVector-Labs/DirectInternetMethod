@@ -13,6 +13,42 @@ using System.Windows.Media;
 
 namespace DirectInternetMethod;
 
+// The machine Program Files root comes from the Windows Shell known-folder API,
+// not caller-controlled process environment or PATH. This follows the proven
+// first-party FreeNetHub standalone shell native resolver pattern.
+internal static class MachineKnownFolders
+{
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(
+        ref Guid folderId, uint flags, IntPtr token, out IntPtr folderPath);
+
+    internal static string ProgramFiles() => Resolve(new Guid("905e63b6-c1bf-494e-b29c-65b732d3d21a"));
+    internal static string ProgramData() => Resolve(new Guid("62ab5d82-fdc1-4dc3-a9dd-070d1d495d97"));
+    internal static string LocalAppData() => Resolve(new Guid("f1b32785-6fba-4fcf-9d55-7b8e7f157091"));
+
+    private static string Resolve(Guid folderId)
+    {
+        IntPtr native = IntPtr.Zero;
+        var result = SHGetKnownFolderPath(ref folderId, 0, IntPtr.Zero, out native);
+        try
+        {
+            if (result < 0) Marshal.ThrowExceptionForHR(result);
+            var path = Marshal.PtrToStringUni(native);
+            if (string.IsNullOrWhiteSpace(path) || path.Length < 3 ||
+                !char.IsLetter(path[0]) || path[1] != ':' ||
+                (path[2] != '\\' && path[2] != '/') ||
+                path.IndexOfAny(new[] { '"', '%', '\r', '\n' }) >= 0)
+                throw new InvalidOperationException("Windows known folder path is invalid.");
+            return Path.GetFullPath(path);
+        }
+        finally
+        {
+            if (native != IntPtr.Zero) Marshal.FreeCoTaskMem(native);
+        }
+    }
+
+}
+
 public partial class MainWindow : Window
 {
     // Official FOLDERID_ProgramFiles, not a process environment expansion.
@@ -44,26 +80,26 @@ public partial class MainWindow : Window
     }
 
     readonly string appDir = AppContext.BaseDirectory;
-    readonly string statePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "PrivilegedState", "DnsRuntime", "state.json");
-    readonly string actionStatusPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "PrivilegedState", "action-status.json");
+    readonly string statePath = Path.Combine(MachineKnownFolders.ProgramData(), "DirectInternetMethod", "PrivilegedState", "DnsRuntime", "state.json");
+    readonly string actionStatusPath = Path.Combine(MachineKnownFolders.ProgramData(), "DirectInternetMethod", "PrivilegedState", "action-status.json");
     readonly string bundledPwshPath = Path.Combine(TrustedProgramFilesDirectory(), "DirectInternetMethod", "Privileged", "runtime", "pwsh", "pwsh.exe");
     readonly Brush ok = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#68E8A6"));
     readonly Brush warn = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FFD166"));
     readonly Brush bad = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FF7A85"));
     readonly Brush neutral = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#9FB1C3"));
-    readonly string settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectInternetMethod", "settings.json");
-    readonly string customHostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "UserConfig", "custom-hosts.txt");
-    readonly string adultEnabledPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "UserConfig", "adult-enabled.txt");
-    readonly string adultHostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "UserConfig", "adult-hosts.txt");
-    readonly string adultMetaPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "UserConfig", "adult-hosts.meta.json");
+    readonly string settingsPath = Path.Combine(MachineKnownFolders.LocalAppData(), "DirectInternetMethod", "settings.json");
+    readonly string customHostsPath = Path.Combine(MachineKnownFolders.ProgramData(), "DirectInternetMethod", "UserConfig", "custom-hosts.txt");
+    readonly string adultEnabledPath = Path.Combine(MachineKnownFolders.ProgramData(), "DirectInternetMethod", "UserConfig", "adult-enabled.txt");
+    readonly string adultHostsPath = Path.Combine(MachineKnownFolders.ProgramData(), "DirectInternetMethod", "UserConfig", "adult-hosts.txt");
+    readonly string adultMetaPath = Path.Combine(MachineKnownFolders.ProgramData(), "DirectInternetMethod", "UserConfig", "adult-hosts.meta.json");
     static readonly string[] AdultCatalogUrls =
     {
         "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/nsfw-onlydomains.txt",
         "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/nsfw-onlydomains.txt"
     };
     static readonly Regex domainLabel = new("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    readonly string strategyPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "UserConfig", "strategy.txt");
-    readonly string scopePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "UserConfig", "scope.txt");
+    readonly string strategyPath = Path.Combine(MachineKnownFolders.ProgramData(), "DirectInternetMethod", "UserConfig", "strategy.txt");
+    readonly string scopePath = Path.Combine(MachineKnownFolders.ProgramData(), "DirectInternetMethod", "UserConfig", "scope.txt");
     UpdateInfo? availableUpdate;
     bool adultCheckEnabled;
 
