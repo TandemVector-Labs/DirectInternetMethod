@@ -63,7 +63,7 @@ internal static class RouterGatewayClient
     }
 
     static string BundledPath => Path.Combine(AppContext.BaseDirectory, "router_gateway", "providers.json");
-    static string CachePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    static string CachePath => Path.Combine(MachineKnownFolders.LocalAppData(),
         "DirectInternetMethod", "router_gateway", "providers.json");
 
     static RouterGatewayData Parse(string json, string origin)
