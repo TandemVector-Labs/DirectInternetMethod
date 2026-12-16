@@ -65,6 +65,7 @@ jobs:
           python3 tests/release_publication_negative_regression.py
           python3 tests/unsigned_public_release_contract.py --fixtures
           python3 tests/hosted_release_tools.py --selftest
+          python3 -B tests/test_fast_netmon_security.py
           python3 tests/unsigned_public_release_contract_153.py --fixtures
           python3 tests/unsigned_public_release_contract_154.py --fixtures
           python3 tests/rejected_component_audit.py
