@@ -83,9 +83,10 @@ def selective_dns_optin_save(enabled):
 
 
 def ui_test_log(message):
-    p=os.environ.get("DIM_UI_TEST_LOG")
-    if p:
-        pathlib.Path(p).open("a",encoding="utf-8").write(message+"\n")
+    # Optional test-only diagnostics are stdout, never a caller-selected file.
+    # The environment entry is an enable flag, not a pathname.
+    if os.environ.get("DIM_UI_TEST_LOG"):
+        print("DIM_UI_TEST_ACTION:"+str(message),flush=True)
 
 def load_adult_site_check():
     try:
