@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from pathlib import Path
-import hashlib,json,re,sys
+import ast,hashlib,json,re,sys
 R=Path(__file__).resolve().parents[1]
 L=R/"linux"
 def txt(rel): return (L/rel).read_text(encoding="utf-8")
@@ -20,6 +20,23 @@ D={"schema":2,"status":"PASS","checks":{},"hashes":{}}
 def check(name,cond):
     D["checks"][name]=bool(cond)
     if not cond:D["status"]="FAIL"
+
+def gui_test_logger_stdout_only(source):
+    # Static contract: the optional opt-in flag must not select any filesystem target.
+    root=ast.parse(source)
+    nodes=[n for n in root.body if isinstance(n,ast.FunctionDef) and n.name=="ui_test_log"]
+    if len(nodes)!=1:return False
+    fn=nodes[0]
+    for n in ast.walk(fn):
+        if not isinstance(n,ast.Call):continue
+        if isinstance(n.func,ast.Attribute) and n.func.attr in (
+            "open","write_text","write_bytes","unlink","remove","replace","rename","mkdir"
+        ):return False
+        if isinstance(n.func,ast.Name) and n.func.id in ("open","eval","exec"):return False
+    return ('if os.environ.get("DIM_UI_TEST_LOG"):' in source and
+            'print("DIM_UI_TEST_ACTION:"+str(message),flush=True)' in source)
+
+check("ui_test_log_optin_stdout_not_untrusted_file_target",gui_test_logger_stdout_only(ui))
 
 check("version_154_backend_compatible", 'VERSION="1.5.4"' in ui and '"version":"1.5.4"' in install and '"version":"1.5.4"' in sysinstall and 'd.get("version") in ("1.5.1","1.5.2","1.5.3","1.5.4")' in install)
 check("no_default_route_mutation", not re.search(r'ip\s+route\s+(add|del|replace).*default|nmcli\s+.*ipv4\.gateway',helper,re.I))
