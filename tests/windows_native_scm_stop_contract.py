@@ -74,12 +74,34 @@ def audit(source:str):
  check("preinstall_guard_preserved","function PrepareToInstall(var NeedsRestart: Boolean): String;" in source and "StopCtrldServiceIfOwned();" in source and "StopServiceIfPresent();" in source)
  check("uninstall_guard_preserved","function InitializeUninstall(): Boolean;" in source and "Direct Method is active" in source and "StopCtrldServiceIfOwned();" in source)
  return problems
+def trusted_iss_path(raw):
+ # The native SCM contract reads only the exact repository Inno source.
+ # The optional --iss argument asserts that identity; it is not a file path.
+ expected=pathlib.Path(__file__).resolve().parents[1]/"windows"/"installer"/"DirectInternetMethod.iss"
+ if raw is not None and raw not in (str(expected),"windows/installer/DirectInternetMethod.iss"):
+  raise RuntimeError("SOURCE_OVERRIDE_NOT_CANONICAL")
+ return expected
+
+def negative_path_fixtures():
+ canonical=trusted_iss_path(None)
+ assert trusted_iss_path(str(canonical))==canonical
+ assert trusted_iss_path("windows/installer/DirectInternetMethod.iss")==canonical
+ for candidate in ("../DirectInternetMethod.iss","../../outside.iss",
+                   str(canonical.parent/"other.iss"),
+                   str(canonical)+"/../other.iss",
+                   "/etc/passwd","", "."):
+  try:trusted_iss_path(candidate)
+  except RuntimeError as exc:
+   assert str(exc)=="SOURCE_OVERRIDE_NOT_CANONICAL"
+  else:raise AssertionError("UNTRUSTED_SCM_SOURCE_PATH_ACCEPTED")
+
 def run():
  p=argparse.ArgumentParser()
  p.add_argument("--iss",default=None)
  p.add_argument("--negative-only",action="store_true")
  args=p.parse_args()
- f=pathlib.Path(args.iss) if args.iss else pathlib.Path(__file__).resolve().parents[1]/"windows"/"installer"/"DirectInternetMethod.iss"
+ negative_path_fixtures()
+ f=trusted_iss_path(args.iss)
  if not f.is_file(): raise RuntimeError("SOURCE_FILE_MISSING:"+str(f))
  data=f.read_bytes()
  if data.startswith(b"\xef\xbb\xbf"):data=data[3:]

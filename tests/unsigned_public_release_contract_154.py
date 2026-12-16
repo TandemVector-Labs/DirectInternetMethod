@@ -143,7 +143,20 @@ def sums_gate(raw):
  must(len(lines)==2,"SUMS_EXACT_TWO_ROWS")
  for file in (WIN,LINUX):
   must(EXPECTED[file][0]+"  "+file in lines,"SUMS_ASSET_MISSING_"+file)
+def public_receipt_root():
+ # Use the OS-managed Python scratch root, not an untrusted RUNNER_TEMP
+ # string; runner.temp is bound to Python's temp environment by CI.
+ parent=pathlib.Path(tempfile.gettempdir())
+ must(parent.is_absolute() and parent.is_dir(),"TRUSTED_TEMP_ROOT_UNAVAILABLE")
+ return parent/"DIM_R492_PUBLIC_TAG"
+
 def fixtures():
+ from unittest.mock import patch
+ selected=tempfile.gettempdir()
+ with patch.object(tempfile,"gettempdir",return_value=selected):
+  with patch.dict(os.environ,{"RUNNER_TEMP":"/untrusted/synthetic/path"}):
+   must(public_receipt_root()==pathlib.Path(selected)/"DIM_R492_PUBLIC_TAG",
+        "RELEASE_TEMP_ROOT_ENV_INJECTION")
  meta={"schema":1,"status":"PASS_EXACT_NATIVE_FOUR_HOSTED_V154",
        "version":VERSION,"tag":TAG,"productCommit":PRODUCT,"tagCommit":"a"*40,
        "windowsSha256":EXPECTED[WIN][0],"linuxSha256":EXPECTED[LINUX][0],
@@ -246,7 +259,7 @@ def public_tag():
  source_run=api("repos/"+REPO+"/actions/runs/"+str(SOURCE_CI))
  must(source_run.get("head_sha")==PRODUCT and source_run.get("status")=="completed" and
       source_run.get("conclusion")=="success","PRODUCT_SOURCE_CI_NOT_PASS")
- output=pathlib.Path(os.environ["RUNNER_TEMP"])/"DIM_R492_PUBLIC_TAG"
+ output=public_receipt_root()
  must(not output.exists(),"PUBLIC_RECEIPT_REENTRY")
  output.mkdir(mode=0o700)
  try:
